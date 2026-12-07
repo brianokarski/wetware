@@ -14,9 +14,9 @@
  */
 import { DAYS_DIR, dayPath, parseDay, type Day } from "./dayFile";
 import { cellState, habitHint, loadMonth, monthCount, type Cell } from "./cells";
-import type { DataFs } from "./fs";
+import { FolderChangedError, type DataFs } from "./fs";
 import type { Habit } from "./habits";
-import { monthAndDay, monthDates, monthKey, monthName, weekdayName, type YearMonth } from "./month";
+import { monthAndDay, monthDates, monthKey, monthName, parseDateKey, weekdayName, type YearMonth } from "./month";
 import { inTurn } from "./queue";
 
 /** The folder of roll-ups inside the data folder. */
@@ -207,4 +207,112 @@ function saveRollup(fs: DataFs, ym: YearMonth, text: string, create: boolean): P
     await fs.write(path, text);
     return { path, written: true, text };
   });
+}
+
+/** The month whose roll-up a file in the data folder feeds: a day file's month, or null for any other file. */
+export function rollupMonthOf(path: string): YearMonth | null {
+  const match = new RegExp(`^${DAYS_DIR}/(\\d{4}-\\d{2}-\\d{2})\\.md$`).exec(path);
+  const parts = match && parseDateKey(match[1]);
+  return parts ? { year: parts.year, month: parts.month } : null;
+}
+
+/** The notice key for a month's roll-up that could not be written. */
+export const rollupNoticeKey = (ym: YearMonth) => `rollup:${monthKey(ym)}`;
+
+/**
+ * How long the keeper waits after a change before it makes a month's roll-up
+ * again. None to speak of: the changes asked for together are taken
+ * together, and the roll-up is on disk a moment after the day file. A
+ * caller with a run of writes to make (a sync) holds the keeper off until
+ * it is done (`current` returning null).
+ */
+export const ROLLUP_DELAY_MS = 0;
+
+export interface RollupKeeperOptions {
+  fs: DataFs;
+  /** The habits as the grid has them, and today's date key, as they are now. Null to hold off: the folder is still loading, or a sync is writing. */
+  current: () => { habits: Habit[]; today: string } | null;
+  /** A month's roll-up was made: written, or found to say this already. */
+  done: (ym: YearMonth, result: RollupWritten) => void;
+  /** A month's roll-up could not be made or written. Not called when the folder was changed under it. */
+  failed: (ym: YearMonth, error: unknown) => void;
+  delayMs?: number;
+}
+
+export interface RollupKeeper {
+  /** A file in the data folder was written or removed. A day file's month is made again; anything else is no concern of the roll-up. */
+  changed(path: string): void;
+  /** Makes a month's roll-up again, once the day files have stopped changing for a moment. */
+  touch(ym: YearMonth): void;
+  /** Makes nothing more: the folder it was for is no longer open. */
+  stop(): void;
+}
+
+/**
+ * Keeps the roll-ups of one data folder up to date. The months it is told of
+ * are made again once the changes asked for with them have landed. While it
+ * is held off, they wait, and go with the next month asked for: a sync that
+ * writes thirty day files, holding it off as it writes, makes each month it
+ * touched once, not thirty times. Months are made one after another, and a
+ * month that changes while it is being made is made again after. Each is
+ * written only if its text changed (`writeRollup`).
+ *
+ * Nothing here holds anything up: a roll-up is made after the day files are
+ * on disk, and a failure is handed to `failed` and goes no further.
+ */
+export function rollupKeeper({ fs, current, done, failed, delayMs = ROLLUP_DELAY_MS }: RollupKeeperOptions): RollupKeeper {
+  const pending = new Map<string, YearMonth>();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let running = false;
+  let stopped = false;
+
+  const schedule = () => {
+    if (stopped || running) return;
+    if (timer !== null) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      void run();
+    }, delayMs);
+  };
+
+  const run = async () => {
+    const now = current();
+    // Held off: the months wait, and go with the next one asked for.
+    if (stopped || now === null || pending.size === 0) return;
+    running = true;
+    const months = [...pending.values()];
+    pending.clear();
+    for (const ym of months) {
+      if (stopped) break;
+      try {
+        done(ym, await writeRollup(fs, now.habits, ym, now.today));
+      } catch (e) {
+        if (e instanceof FolderChangedError) stopped = true;
+        else if (!stopped) failed(ym, e);
+      }
+    }
+    running = false;
+    // Changes that came while these were being made.
+    if (pending.size > 0) schedule();
+  };
+
+  const touch = (ym: YearMonth) => {
+    if (stopped) return;
+    pending.set(monthKey(ym), ym);
+    schedule();
+  };
+
+  return {
+    changed: (path) => {
+      const ym = rollupMonthOf(path);
+      if (ym) touch(ym);
+    },
+    touch,
+    stop: () => {
+      stopped = true;
+      pending.clear();
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+    },
+  };
 }

@@ -2,8 +2,9 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
-  cellState, habitHint, loadMonth, memoryFs, monthCount, monthDates, parseDay, parseHabits, rollupPath, rollupText, ROLLUP_MARKS,
-  writeRollup, type DataFs, type Day, type Habit, type YearMonth,
+  cellState, FolderChangedError, habitHint, loadMonth, memoryFs, monthCount, monthDates, parseDay, parseHabits, rollupKeeper,
+  rollupMonthOf, rollupNoticeKey, rollupPath, rollupText, ROLLUP_MARKS, writeRollup, type DataFs, type Day, type Habit,
+  type RollupWritten, type YearMonth,
 } from "../src/data";
 
 const NOVEMBER: YearMonth = { year: 2026, month: 11 };
@@ -360,5 +361,124 @@ describe("writing the file", () => {
 
   it("names the file by its month", () => {
     expect(rollupPath({ year: 2026, month: 1 })).toBe("months/2026-01.md");
+  });
+});
+
+describe("keeping the roll-ups up to date", () => {
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const OCTOBER: YearMonth = { year: 2026, month: 10 };
+
+  /** A keeper over a watched memory folder, with a short wait, recording what it made and what failed. */
+  function keeping(initial: Record<string, string>, options: { ready?: () => boolean; fs?: DataFs } = {}) {
+    const folder = watched(initial);
+    const made: { month: string; written: boolean }[] = [];
+    const failures: { month: string; error: unknown }[] = [];
+    const keeper = rollupKeeper({
+      fs: options.fs ?? folder.fs,
+      current: () => ((options.ready ?? (() => true))() ? { habits: fixtureHabits, today: TODAY } : null),
+      done: (ym, result: RollupWritten) => made.push({ month: `${ym.year}-${ym.month}`, written: result.written }),
+      failed: (ym, error) => failures.push({ month: `${ym.year}-${ym.month}`, error }),
+      delayMs: 5,
+    });
+    return { ...folder, keeper, made, failures };
+  }
+
+  it("names the month of a day file, and of nothing else", () => {
+    expect(rollupMonthOf("days/2026-11-17.md")).toEqual(NOVEMBER);
+    expect(rollupMonthOf("days/2026-02-30.md")).toBeNull();
+    expect(rollupMonthOf("days/2026-11-17.md.tmp")).toBeNull();
+    expect(rollupMonthOf("pages/2026-11-17.md")).toBeNull();
+    expect(rollupMonthOf("months/2026-11.md")).toBeNull();
+    expect(rollupMonthOf("habits.yaml")).toBeNull();
+    expect(rollupNoticeKey(NOVEMBER)).toBe("rollup:2026-11");
+  });
+
+  it("makes each month a burst of changes touched once, after the last of them", async () => {
+    const { keeper, made, files, writes } = keeping(fixtureDays());
+    for (const date of ["2026-11-01", "2026-11-02", "2026-10-31", "2026-11-03"]) keeper.changed(`days/${date}.md`);
+    expect(made).toEqual([]);
+    await wait(40);
+    expect(made).toEqual([{ month: "2026-11", written: true }, { month: "2026-10", written: true }]);
+    expect(writes.filter((path) => path.startsWith("months/")).sort()).toEqual(["months/2026-10.md", "months/2026-11.md"]);
+    expect(files.get("months/2026-11.md")).toBe((await writeRollup(memoryFs(fixtureDays()), fixtureHabits, NOVEMBER, TODAY)).text);
+  });
+
+  it("writes nothing when the month's roll-up already says it", async () => {
+    const { keeper, made, writes, fs } = keeping(fixtureDays());
+    await writeRollup(fs, fixtureHabits, NOVEMBER, TODAY);
+    writes.length = 0;
+    keeper.changed("days/2026-11-05.md");
+    keeper.touch(NOVEMBER);
+    await wait(40);
+    expect(made).toEqual([{ month: "2026-11", written: false }]);
+    expect(writes).toEqual([]);
+  });
+
+  it("pays no mind to files that are not day files, and never reads the pages folder", async () => {
+    const { keeper, made, reads, lists, fs } = keeping({ ...fixtureDays(), "pages/2026-11-17.md": "Private words.\n" });
+    for (const path of ["pages/2026-11-17.md", "months/2026-11.md", "habits.yaml", "settings.yaml"]) keeper.changed(path);
+    await wait(40);
+    expect(made).toEqual([]);
+    expect(reads).toEqual([]);
+    keeper.changed("days/2026-11-17.md");
+    await wait(40);
+    expect(made).toHaveLength(1);
+    expect([...reads, ...lists].filter((path) => /pages/i.test(path))).toEqual([]);
+    expect(await fs.read("months/2026-11.md")).not.toContain("Private");
+  });
+
+  it("waits while the folder is still loading, and goes with the next month asked for", async () => {
+    let ready = false;
+    const { keeper, made } = keeping(fixtureDays(), { ready: () => ready });
+    keeper.changed("days/2026-10-31.md");
+    await wait(40);
+    expect(made).toEqual([]);
+    ready = true;
+    keeper.touch(NOVEMBER);
+    await wait(40);
+    expect(made.map((m) => m.month)).toEqual(["2026-10", "2026-11"]);
+  });
+
+  it("makes a month again that changed while it was being made", async () => {
+    const inner = memoryFs(fixtureDays());
+    let slow = true;
+    const fs: DataFs = { ...inner, read: async (path) => (slow && path.startsWith("days/") && (await wait(10)), inner.read(path)) };
+    const { keeper, made } = keeping({}, { fs });
+    keeper.changed("days/2026-11-17.md");
+    await wait(8);
+    await inner.write("days/2026-11-17.md", file("2026-11-17", "run: true\n"));
+    keeper.changed("days/2026-11-17.md");
+    slow = false;
+    await wait(80);
+    expect(made.map((m) => m.month)).toEqual(["2026-11", "2026-11"]);
+    expect(box((await inner.read("months/2026-11.md"))!, "Run", TODAY)).toBe(ROLLUP_MARKS.done);
+  });
+
+  it("hands a failure on, with its month, and goes on with the other months", async () => {
+    const inner = memoryFs(fixtureDays());
+    const fs: DataFs = { ...inner, write: async (path, text) => (path === "months/2026-10.md" ? Promise.reject(new Error("Disk full")) : inner.write(path, text)) };
+    const { keeper, made, failures } = keeping({}, { fs });
+    keeper.touch(OCTOBER);
+    keeper.touch(NOVEMBER);
+    await wait(40);
+    expect(failures.map((f) => [f.month, (f.error as Error).message])).toEqual([["2026-10", "Disk full"]]);
+    expect(made).toEqual([{ month: "2026-11", written: true }]);
+  });
+
+  it("stops without a word when the folder is changed under it, and makes nothing once stopped", async () => {
+    const refused: DataFs = { ...memoryFs(fixtureDays()), list: () => Promise.reject(new FolderChangedError()) };
+    const { keeper, made, failures } = keeping({}, { fs: refused });
+    keeper.touch(NOVEMBER);
+    await wait(40);
+    expect(failures).toEqual([]);
+    expect(made).toEqual([]);
+
+    const other = keeping(fixtureDays());
+    other.keeper.touch(NOVEMBER);
+    other.keeper.stop();
+    other.keeper.touch(OCTOBER);
+    await wait(40);
+    expect(other.made).toEqual([]);
+    expect(other.writes).toEqual([]);
   });
 });
