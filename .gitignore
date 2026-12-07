@@ -11,3 +11,6 @@ src-tauri/gen/
 # never commit real user data
 /data/
 /Wetware Data/
+
+# BB workspace files (workflow scripts, local config)
+.bb/
