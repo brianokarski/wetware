@@ -348,6 +348,163 @@ async function checkFocusRing(t, label, { outside = false } = {}) {
   for (const [x, y] of sides) assert.ok(px.darkest(x, y) < INK, `${label}: the focus ring is not drawn at ${Math.round(x)}, ${Math.round(y)}`);
 }
 
+// ── The dot calendar ──
+
+/** The colours of the fixture's habits as the browser reports them, by habit. */
+const FIXTURE_DOTS = {
+  run: [58, 125, 68], lift: [194, 69, 45], climb: [47, 95, 168], morning_pages: [217, 162, 27], meditate: [122, 79, 163],
+};
+
+/** Opens the dot calendar from the navigation, and waits for it to have read its month. */
+async function openCalendar(t) {
+  await t.nav("Calendar");
+  await t.page.waitForSelector('.cal-grid[aria-busy="false"]');
+  await t.page.evaluate(() => document.fonts.ready);
+}
+/** The habits whose dots are on a day, in the order they are drawn. */
+const calDots = (t, date) => t.page.$$eval(`.cal-day[data-date="${date}"] .cal-dot`, (els) => els.map((el) => el.dataset.habit));
+/** The legend: habit, name, count. */
+const calLegend = (t) =>
+  t.page.$$eval(".cal-key li", (items) => items.map((li) => [li.dataset.habit, li.querySelector(".cal-key-name").textContent, li.querySelector(".cal-key-count").textContent]));
+const calLabel = (t, date) => t.page.$eval(`.cal-day[data-date="${date}"]`, (el) => el.getAttribute("aria-label"));
+
+/**
+ * How many pixels on screen have colour in them (not gray) and are not
+ * inside a dot. A habit's dot is the only colour in the app.
+ */
+async function chromaticOutsideDots(t) {
+  const boxes = await t.page.$$eval(".dot", (els) =>
+    els.map((el) => {
+      const r = el.getBoundingClientRect();
+      return [r.left - 1, r.top - 1, r.right + 1, r.bottom + 1];
+    }),
+  );
+  const png = decodePng(await t.page.screenshot({ type: "png" }));
+  let found = 0;
+  for (let y = 0; y < png.height; y++) {
+    for (let x = 0; x < png.width; x++) {
+      const [r, g, b] = png.at(x, y);
+      if (Math.max(r, g, b) - Math.min(r, g, b) <= 6) continue;
+      const [cx, cy] = [x / SCALE, y / SCALE];
+      if (!boxes.some(([l, tp, rt, bt]) => cx >= l && cx <= rt && cy >= tp && cy <= bt)) found++;
+    }
+  }
+  return found;
+}
+
+/**
+ * Checks that the calendar is drawn the way it should be, from measured
+ * geometry and from the pixels of a screenshot: equal columns and weeks,
+ * dots round, in their own colour, inside their day and clear of each other,
+ * flush with the day's number, the legend beside the month, and no colour
+ * anywhere that isn't a dot. Call it with the fixture month showing.
+ */
+async function checkCalendarDrawing(t) {
+  await t.page.mouse.move(2, 2);
+  const m = await t.page.evaluate(() => {
+    const box = (el) => {
+      const r = el.getBoundingClientRect();
+      return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height, cx: (r.left + r.right) / 2, cy: (r.top + r.bottom) / 2 };
+    };
+    const days = [...document.querySelectorAll(".cal-day[data-date]")].map((td) => ({
+      date: td.dataset.date,
+      box: box(td),
+      num: box(td.querySelector(".cal-num")),
+      dots: [...td.querySelectorAll(".cal-dot")].map((el) => {
+        const dot = el.querySelector(".dot");
+        const style = getComputedStyle(dot);
+        return { habit: el.dataset.habit, box: box(dot), color: style.backgroundColor, radius: style.borderRadius, display: style.display };
+      }),
+      numBackground: getComputedStyle(td.querySelector(".cal-num")).backgroundColor,
+    }));
+    return {
+      days,
+      table: box(document.querySelector(".cal-grid")),
+      heads: [...document.querySelectorAll(".cal-head")].map(box),
+      rows: [...document.querySelectorAll(".cal-grid tbody tr")].map((tr) => box(tr.cells[0])),
+      legend: box(document.querySelector(".cal-legend")),
+      keys: [...document.querySelectorAll(".cal-key li")].map((li) => ({
+        habit: li.dataset.habit, box: box(li), dot: getComputedStyle(li.querySelector(".dot")).backgroundColor, dotBox: box(li.querySelector(".dot")), radius: getComputedStyle(li.querySelector(".dot")).borderRadius,
+        name: box(li.querySelector(".cal-key-name")), count: box(li.querySelector(".cal-key-count")),
+      })),
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+    };
+  });
+  const png = decodePng(await t.page.screenshot({ type: "png" }));
+  const px = await pixels(t.page);
+  const rgb = (color) => color.match(/[\d.]+/g).slice(0, 3).map(Number);
+  const near = (a, b, by = 10) => a.every((v, i) => Math.abs(v - b[i]) <= by);
+  const sevenDays = m.days.slice(0, 7).filter((d) => d.box.top === m.days[0].box.top);
+
+  // ── Columns and weeks are even, and the weekday names stand over them. ──
+  const widths = m.days.map((d) => d.box.width);
+  assert.ok(Math.max(...widths) - Math.min(...widths) < 0.6, `days differ in width: ${Math.min(...widths)} to ${Math.max(...widths)}`);
+  const day = widths[0];
+  assert.ok(day >= (m.viewport.width >= 1200 ? 120 : 80), `days are ${day}px wide`);
+  const heights = m.rows.map((r) => r.height);
+  assert.ok(Math.max(...heights) - Math.min(...heights) < 0.6 && heights[0] >= 64, `weeks are ${Math.min(...heights)} to ${Math.max(...heights)}px tall`);
+  assert.equal(m.heads.length, 7);
+  for (const [i, head] of m.heads.entries()) {
+    const below = m.days.find((d) => d.box.left === m.rows[0].left + i * day) ?? m.days.find((d) => Math.abs(d.box.left - (m.table.left + i * day)) < 1);
+    assert.ok(below && Math.abs(head.left - below.box.left) < 1, `weekday ${i} is not over its column`);
+  }
+  assert.ok(sevenDays.length >= 1);
+  assert.ok(m.table.right <= m.viewport.width + 0.5, "the calendar runs off the right edge");
+
+  // ── The legend is beside the month, flush with the page's fourth column, and its rows are ruled. ──
+  assert.ok(m.legend.left >= m.table.right, "the legend overlaps the calendar");
+  assert.ok(m.legend.right <= m.viewport.width + 0.5, "the legend runs off the right edge");
+  assert.ok(m.legend.width >= 150, `the legend is ${m.legend.width}px wide`);
+  const metaThird = await t.page.$eval(".month .meta-row", (el) => el.getBoundingClientRect().right);
+  assert.ok(Math.abs(m.legend.right - metaThird) < 1, "the legend does not end where the header's rules end");
+  for (const key of m.keys) {
+    assert.ok(px.darkest(key.box.cx, key.box.top + 0.5) < INK, `${key.habit}: no ink rule above its row`);
+    assert.ok(key.name.right <= key.count.left + 0.5, `${key.habit}: its name runs into its count`);
+    assert.ok(key.count.right <= key.box.right + 0.5, `${key.habit}: its count is outside its row`);
+    assert.ok(near(rgb(key.dot), FIXTURE_DOTS[key.habit]), `${key.habit}: legend dot is ${key.dot}`);
+    assert.ok(key.radius === "50%" && Math.abs(key.dotBox.width - key.dotBox.height) < 0.5 && key.dotBox.width >= 8, `${key.habit}: legend dot is ${key.dotBox.width} by ${key.dotBox.height}, radius ${key.radius}`);
+  }
+  assert.ok(px.darkest(m.keys[0].box.cx, m.keys.at(-1).box.bottom - 0.5) < INK, "the legend has no rule under it");
+
+  // ── Every dot is round, in its habit's colour, drawn, inside its day, clear of the others, and flush with the number. ──
+  for (const d of m.days) {
+    for (const dot of d.dots) {
+      const where = `${d.date} ${dot.habit}`;
+      assert.ok(dot.radius === "50%" && dot.display !== "none", `${where}: not round (${dot.radius})`);
+      assert.ok(Math.abs(dot.box.width - dot.box.height) < 0.5 && dot.box.width >= 16, `${where}: ${dot.box.width} by ${dot.box.height}px`);
+      assert.ok(near(rgb(dot.color), FIXTURE_DOTS[dot.habit]), `${where}: colour is ${dot.color}`);
+      assert.ok(dot.box.left >= d.box.left && dot.box.right <= d.box.right && dot.box.top >= d.box.top && dot.box.bottom <= d.box.bottom, `${where}: outside its day`);
+      assert.ok(dot.box.top >= d.num.bottom, `${where}: over the day's number`);
+      const centre = png.at(Math.round(dot.box.cx * SCALE), Math.round(dot.box.cy * SCALE));
+      assert.ok(near([...centre], FIXTURE_DOTS[dot.habit], 6), `${where}: drawn as ${[...centre]}`);
+      // Round, not square: the corner of its box is paper.
+      assert.ok(px.lightest(dot.box.left + 1, dot.box.top + 1) > PAPER || d.date === "2026-11-17", `${where}: its corner is filled`);
+    }
+    for (const [i, a] of d.dots.entries()) {
+      for (const b of d.dots.slice(i + 1)) {
+        const apart = a.box.right <= b.box.left + 0.5 || b.box.right <= a.box.left + 0.5 || a.box.bottom <= b.box.top + 0.5 || b.box.bottom <= a.box.top + 0.5;
+        assert.ok(apart, `${d.date}: ${a.habit} and ${b.habit} overlap`);
+      }
+    }
+    if (d.dots.length > 0) assert.ok(Math.abs(d.dots[0].box.left - d.num.left) < 0.5, `${d.date}: the dots are not flush with the day's number`);
+  }
+
+  // ── Today's number is the black one, as in the grid. Others are on paper. ──
+  const today = m.days.find((d) => d.date === "2026-11-17");
+  assert.notEqual(today.numBackground, "rgba(0, 0, 0, 0)");
+  assert.equal(m.days.filter((d) => d.numBackground !== "rgba(0, 0, 0, 0)").length, 1);
+  // ── Rules: ink above days lived, faint above days ahead. ──
+  const lived = m.days.find((d) => d.date === "2026-11-10").box;
+  const ahead = m.days.find((d) => d.date === "2026-11-24").box;
+  assert.ok(px.darkest(lived.cx, lived.top + 0.5) < INK, "a past day has no ink rule above it");
+  assert.ok(px.darkest(ahead.cx, ahead.top + 0.5) > 190, "a future day is ruled in ink");
+  assert.ok(px.darkest(m.table.left + 20, m.table.bottom - 0.5) < INK, "the calendar has no rule under it");
+
+  // ── No colour anywhere but in a dot. ──
+  assert.equal(await chromaticOutsideDots(t), 0, "there is colour on screen that is not in a dot");
+  return { day };
+}
+
 const scenarios = [
   {
     name: "month-1280",
@@ -3645,6 +3802,351 @@ const scenarios = [
       assert.equal(await t.file("settings.yaml"), "location:\n  name: Oakland\n  latitude: 37.8\n");
       assert.equal(await t.page.$eval('input[aria-label="Longitude"]', (el) => el.value), "");
       await t.shot();
+    },
+  },
+  {
+    name: "calendar-1280",
+    about: "the dot calendar for the fixture month: a dot in each habit's own colour on each day it counted, the legend and counts",
+    async run(t) {
+      const before = await t.folder();
+      await openCalendar(t);
+      assert.equal(await t.text("h1"), "November");
+      assert.equal(await t.page.$eval('.nav-item[aria-current="page"]', (el) => el.textContent), "Calendar");
+      assert.equal(await t.count(".cal-day[data-date]"), 30);
+      assert.equal(await t.count(".cal-grid tbody tr"), 5);
+      assert.deepEqual(await t.page.$$eval(".cal-head", (els) => els.map((el) => el.textContent)), ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]);
+      // The 1st is a Sunday: the first box of the first row. The 30th is a Monday, and the rest of its week is empty.
+      assert.equal(await t.page.$eval(".cal-grid tbody tr:first-child .cal-day", (el) => el.dataset.date), "2026-11-01");
+      assert.equal(await t.count(".cal-day[data-outside]"), 5);
+
+      // Dots, from the fixture: in the order of the habits, each only where the day counted.
+      assert.deepEqual(await calDots(t, "2026-11-01"), ["run", "morning_pages", "meditate"]);
+      assert.deepEqual(await calDots(t, "2026-11-02"), ["lift", "morning_pages", "meditate"]);
+      assert.deepEqual(await calDots(t, "2026-11-03"), ["run"]); // 300 words is short of the goal, and meditate is empty
+      assert.deepEqual(await calDots(t, "2026-11-04"), ["climb", "meditate"]);
+      assert.deepEqual(await calDots(t, "2026-11-05"), ["run", "morning_pages"]); // meditate said no
+      assert.deepEqual(await calDots(t, "2026-11-12"), ["run", "morning_pages", "meditate"]);
+      // Travel is not set to show, so its tagged days carry no dot. Nor does a day with no file, or today with nothing yet, or any day ahead.
+      assert.deepEqual(await calDots(t, "2026-11-07"), []);
+      assert.deepEqual(await calDots(t, "2026-11-09"), []);
+      assert.deepEqual(await calDots(t, "2026-11-17"), []);
+      assert.deepEqual(await calDots(t, "2026-11-24"), []);
+      // Thirty dots in all: the counts of the five habits, 7 + 4 + 2 + 8 + 9.
+      assert.equal(await t.count(".dot:not(.dot-key)"), 30);
+      // The legend: the habits on the calendar, in order, each with its dot and its count out of the month's days.
+      assert.deepEqual(await calLegend(t), [
+        ["run", "Run", "7/30"], ["lift", "Lift", "4/30"], ["climb", "Climb", "2/30"], ["morning_pages", "Morning pages", "8/30"], ["meditate", "Meditate", "9/30"],
+      ]);
+      // The counts are the dots: every count is the number of days that carry that habit's dot.
+      for (const habit of ["run", "lift", "climb", "morning_pages", "meditate"]) {
+        const drawn = await t.count(`.cal-day[data-date] .cal-dot[data-habit="${habit}"]`);
+        const counted = await t.page.$eval(`.cal-key li[data-habit="${habit}"] .cal-key-count`, (el) => Number(el.textContent.split("/")[0]));
+        assert.equal(drawn, counted, `${habit}: ${drawn} dots against a count of ${counted}`);
+      }
+      // The grid says the same.
+      assert.equal(await t.page.$eval('.cal-key li[data-habit="run"] .cal-key-count', (el) => el.textContent), "7/30");
+      // The words for a day: what counted, and that a synced habit had no data, never that anything was missed.
+      assert.equal(await calLabel(t, "2026-11-01"), "Sunday, November 1, 2026, Run, Morning pages, Meditate");
+      assert.equal(await calLabel(t, "2026-11-07"), "Saturday, November 7, 2026, no data for Run, Lift, Climb");
+      assert.equal(await calLabel(t, "2026-11-17"), "Tuesday, November 17, 2026, today");
+      assert.equal(await calLabel(t, "2026-11-24"), "Tuesday, November 24, 2026, not here yet");
+      assert.doesNotMatch((await t.page.$$eval(".cal-day[data-date]", (els) => els.map((el) => el.getAttribute("aria-label")))).join("\n"), /miss|empty/i);
+      assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "horizontal scroll");
+      await checkCalendarDrawing(t);
+      assert.deepEqual(await t.folder(), before, "looking at the calendar wrote to the folder");
+      await t.shot();
+    },
+  },
+  {
+    name: "calendar-960",
+    about: "the dot calendar at the minimum window width: dots wrap inside their days",
+    // As wide as the smallest window, and tall enough for the whole month: a calendar of six weeks is read by scrolling in a window 600px tall.
+    size: { width: SMALL.width, height: 900 },
+    async run(t) {
+      await openCalendar(t);
+      assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "horizontal scroll");
+      const m = await checkCalendarDrawing(t);
+      assert.ok(m.day >= 80, `days are ${m.day}px wide`);
+      assert.equal(await t.text(".cal-key li:first-child .cal-key-count"), "7/30");
+      await t.shot();
+    },
+  },
+  {
+    name: "calendar-empty",
+    about: "a month with nothing in it: no dots, counts of nothing, and no day marked as missed",
+    query: "folder=empty",
+    async run(t) {
+      await openCalendar(t);
+      assert.equal(await t.count(".cal-day[data-date]"), 30);
+      assert.equal(await t.count(".dot:not(.dot-key)"), 0);
+      // The seeded habits that are set to show are still in the legend, at nothing.
+      assert.deepEqual(await calLegend(t), [
+        ["run", "Run", "0/30"], ["lift", "Lift", "0/30"], ["climb", "Climb", "0/30"], ["morning_pages", "Morning pages", "0/30"], ["meditate", "Meditate", "0/30"],
+      ]);
+      // A past day with nothing: no mark, and nothing in its words about a miss. Synced habits have no data.
+      assert.equal(await calLabel(t, "2026-11-03"), "Tuesday, November 3, 2026, no data for Run, Lift, Climb");
+      assert.equal(await calLabel(t, "2026-11-17"), "Tuesday, November 17, 2026, today");
+      assert.equal(await t.count(".cal-day[data-unread]"), 0);
+      // No red, no colour at all: every pixel on screen is gray.
+      await t.page.mouse.move(2, 2);
+      assert.deepEqual(await chromaticOutsideDots(t), 0, "colour on screen with no dot to carry it");
+      assert.deepEqual(await t.paths(), ["habits.yaml"]);
+      await t.shot();
+
+      // Another month, with no file in it either: February has four weeks and the counts follow its length.
+      for (let i = 0; i < 3; i++) await t.page.click(".month-nav button:last-child");
+      await t.page.waitForFunction(() => document.querySelector("h1").textContent === "February");
+      await t.page.waitForSelector('.cal-grid[aria-busy="false"]');
+      assert.equal(await t.count(".cal-day[data-date]"), 28);
+      assert.equal(await t.count(".cal-grid tbody tr"), 5);
+      assert.equal(await t.text(".cal-key li:first-child .cal-key-count"), "0/28");
+      assert.equal(await t.count(".dot:not(.dot-key)"), 0);
+      assert.deepEqual(await t.paths(), ["habits.yaml"]);
+    },
+  },
+  {
+    name: "calendar-months",
+    about: "the dot calendar across months: 31 days, December into January and back, the way back to today",
+    async run(t) {
+      await openCalendar(t);
+      const next = () => t.page.click(".month-nav button:last-child");
+      const previous = () => t.page.click(".month-nav button:first-child");
+      const settled = async (name) => {
+        await t.page.waitForFunction((wanted) => document.querySelector("h1").textContent === wanted, {}, name);
+        await t.page.waitForSelector('.cal-grid[aria-busy="false"]');
+      };
+      await previous();
+      await settled("October");
+      assert.equal(await t.count(".cal-day[data-date]"), 31);
+      assert.equal(await t.count(".cal-grid tbody tr"), 5);
+      assert.equal(await t.page.$eval(".cal-grid tbody tr:first-child .cal-day[data-date]", (el) => el.dataset.date), "2026-10-01");
+      assert.equal(await t.count(".cal-day[data-date][data-future]"), 0);
+      assert.deepEqual(await calDots(t, "2026-10-30"), ["run", "morning_pages", "meditate"]);
+      assert.deepEqual(await calDots(t, "2026-10-31"), ["meditate"]);
+      assert.equal(await t.count(".dot:not(.dot-key)"), 4);
+      assert.deepEqual(await calLegend(t), [
+        ["run", "Run", "1/31"], ["lift", "Lift", "0/31"], ["climb", "Climb", "0/31"], ["morning_pages", "Morning pages", "1/31"], ["meditate", "Meditate", "2/31"],
+      ]);
+      assert.equal(await t.text(".cal .cal-key li:first-child .cal-key-name"), "Run");
+      await t.shot("calendar-october");
+
+      await next();
+      await next();
+      await settled("December");
+      assert.equal(await t.count(".cal-day[data-date]"), 31);
+      assert.equal(await t.count(".cal-day[data-date][data-future]"), 31);
+      assert.equal(await t.count(".dot:not(.dot-key)"), 0);
+      await t.shot("calendar-december");
+
+      await next();
+      await settled("January");
+      assert.equal(await t.text(".month .meta-row .mono"), "2027");
+      assert.equal(await t.count(".cal-grid tbody tr"), 6);
+      assert.equal(await t.page.$eval(".cal-grid tbody tr:first-child .cal-day[data-date]", (el) => el.dataset.date), "2027-01-01");
+      assert.equal(await t.page.$eval(".cal-grid tbody tr:first-child .cal-day[data-date]", (el) => el.cellIndex), 5); // a Friday
+      await next();
+      await settled("February");
+      assert.equal(await t.text(".cal-key li:first-child .cal-key-count"), "0/28");
+
+      // Today leads back to the month the calendar opened on, and back to a dot count of the fixture.
+      await t.page.click('.month-nav button[aria-pressed]');
+      await settled("November");
+      assert.equal(await t.page.$eval(".month-nav button:nth-child(2)", (el) => el.getAttribute("aria-pressed")), "true");
+      assert.equal(await t.text(".cal-key li:first-child .cal-key-count"), "7/30");
+      // Going to another month moves nothing that isn't in it: the keyboard's place is the same day of it.
+      assert.equal(await t.page.$eval('.cal-day[tabindex="0"]', (el) => el.dataset.date), "2026-11-17");
+      await previous();
+      await settled("October");
+      assert.equal(await t.page.$eval('.cal-day[tabindex="0"]', (el) => el.dataset.date), "2026-10-17");
+    },
+  },
+  {
+    name: "calendar-no-habits",
+    about: "no habit set to show on the calendar: it says so and how to change that, with no dots, and the grid is not touched",
+    async run(t) {
+      const habits = (await t.file("habits.yaml")).replaceAll("show_on_calendar: true", "show_on_calendar: false");
+      assert.doesNotMatch(habits, /show_on_calendar: true/);
+      await t.page.evaluate((text) => window.wetware.write("habits.yaml", text), habits);
+      // The habits are read again when the folder is chosen again.
+      await t.nav("Settings");
+      await t.page.click(".row-value .action");
+      await t.page.waitForSelector('input[aria-label="Latitude"]');
+      await openCalendar(t);
+      assert.equal(await t.text("h1"), "November");
+      assert.equal(await t.count(".dot"), 0);
+      assert.equal(await t.count(".cal-key li"), 0);
+      assert.equal(await t.text(".cal-none"), "No habit is set to show on the calendar. Set show_on_calendar: true on a habit in habits.yaml, in the data folder.");
+      assert.equal(await t.text(".month .meta-row > :nth-child(3)"), "0 habits on the calendar");
+      // The days are all there, and say nothing was counted.
+      assert.equal(await t.count(".cal-day[data-date]"), 30);
+      assert.equal(await calLabel(t, "2026-11-01"), "Sunday, November 1, 2026");
+      assert.equal(await t.problem(), null);
+      assert.equal(await t.file("habits.yaml"), habits, "the calendar changed habits.yaml");
+      await t.shot();
+      // Month still shows every habit: the setting is the calendar's alone.
+      await t.nav("Month");
+      await t.ready();
+      assert.equal(await t.count("tbody tr"), 11);
+      assert.equal(await t.state("run", 5), "done");
+    },
+  },
+  {
+    name: "calendar-keys",
+    about: "the dot calendar driven with the keyboard alone: into a day, along, to another month, open a day, and back to it",
+    async run(t) {
+      const key = (name) => t.page.keyboard.press(name);
+      const at = () => t.page.evaluate(() => document.activeElement.dataset.date ?? document.activeElement.tagName);
+      await openCalendar(t);
+      // The calendar is one tab stop, after the three month buttons, and it lands on today.
+      for (let i = 0; i < 3; i++) await key("Tab");
+      assert.equal(await t.page.evaluate(() => document.activeElement.textContent), "December →");
+      await key("Tab");
+      assert.equal(await at(), "2026-11-17");
+      await checkFocusRing(t, "a focused day");
+      await key("Tab");
+      assert.doesNotMatch(await at(), /2026-11/);
+      await t.page.keyboard.down("Shift");
+      await key("Tab");
+      await t.page.keyboard.up("Shift");
+      assert.equal(await at(), "2026-11-17");
+
+      // Arrows go a day or a week; Home and End to the month's ends; the edges hold.
+      await key("ArrowLeft");
+      assert.equal(await at(), "2026-11-16");
+      await key("ArrowUp");
+      assert.equal(await at(), "2026-11-09");
+      await key("ArrowRight");
+      await key("ArrowDown");
+      assert.equal(await at(), "2026-11-17");
+      await key("ArrowDown");
+      await key("ArrowDown");
+      assert.equal(await at(), "2026-11-24");
+      await key("ArrowDown"); // would be December 1
+      assert.equal(await at(), "2026-11-24");
+      await key("Home");
+      assert.equal(await at(), "2026-11-01");
+      await key("ArrowLeft");
+      await key("ArrowUp");
+      assert.equal(await at(), "2026-11-01");
+      await key("End");
+      assert.equal(await at(), "2026-11-30");
+      await key("ArrowRight");
+      assert.equal(await at(), "2026-11-30");
+
+      // Page Up and Page Down change month, and the keyboard goes with them to the same day (or the month's last).
+      await key("PageUp");
+      await t.page.waitForFunction(() => document.querySelector("h1").textContent === "October");
+      assert.equal(await at(), "2026-10-30");
+      await key("PageDown");
+      await t.page.waitForFunction(() => document.querySelector("h1").textContent === "November");
+      assert.equal(await at(), "2026-11-30");
+
+      // Enter opens a day in the day view; the keyboard is on the way back. A day ahead opens nothing.
+      await key("ArrowUp");
+      await key("ArrowUp");
+      await key("ArrowUp");
+      assert.equal(await at(), "2026-11-09");
+      await key("ArrowRight");
+      await key("Enter");
+      await t.page.waitForSelector(".day .table");
+      assert.equal(await t.text(".day h1"), "November 10");
+      assert.equal(await t.count(".cal-grid"), 0);
+      assert.equal(await t.focusedLabel(), "Month");
+      // Escape goes back to the calendar, to that day.
+      await key("Escape");
+      await t.page.waitForSelector('.cal-grid[aria-busy="false"]');
+      assert.equal(await at(), "2026-11-10");
+      await checkFocusRing(t, "the day the calendar returns to");
+      assert.equal(await t.count(".grid"), 0, "the day went back to the grid, not the calendar");
+      // Space opens too. From there the day's own "Month" goes back to the calendar as well.
+      await key("ArrowRight");
+      await key("Space");
+      await t.page.waitForSelector(".day .table");
+      assert.equal(await t.text(".day h1"), "November 11");
+      await t.page.click('.day [data-nav="month"]');
+      await t.page.waitForSelector('.cal-grid[aria-busy="false"]');
+      assert.equal(await at(), "2026-11-11");
+      // A day to come: pressed, and nothing opens, and nothing is said.
+      for (let i = 0; i < 2; i++) await key("ArrowDown");
+      await key("ArrowDown");
+      assert.equal(await at(), "2026-11-25");
+      await key("Enter");
+      await key("Space");
+      assert.equal(await t.count(".day"), 0);
+      assert.equal(await t.problem(), null);
+
+      // Stepping to the day before from a day, across the month's edge, and back: the calendar is on that day, in its month.
+      await key("Home");
+      await key("Enter");
+      await t.page.waitForSelector(".day .table");
+      await t.tabTo("Previous day, Saturday, October 31, 2026", true);
+      await key("Enter");
+      await t.page.waitForFunction(() => document.querySelector(".day h1").textContent === "October 31");
+      await key("Escape");
+      await t.page.waitForSelector('.cal-grid[aria-busy="false"]');
+      assert.equal(await t.text("h1"), "October");
+      assert.equal(await at(), "2026-10-31");
+      await t.shot();
+      // Nothing was written by any of it.
+      await t.saved();
+      assert.equal(await t.file(TODAY_FILE), await fixtureFile(TODAY_FILE));
+    },
+  },
+  {
+    name: "calendar-nav",
+    about: "the Calendar entry in the navigation: a day opened there goes back there, a day opened from the grid goes back to the grid",
+    async run(t) {
+      // Calendar is in the navigation, not greyed out like the screens still to come.
+      assert.deepEqual(await t.page.$$eval(".nav-item", (els) => els.filter((el) => el.getAttribute("aria-current") === "page").map((el) => el.textContent)), ["Month"]);
+      assert.deepEqual(await t.page.$$eval(".nav-item", (els) => els.filter((el) => el.disabled).map((el) => el.textContent)), ["Habits"]);
+      await openCalendar(t);
+      assert.equal(await t.count(".grid"), 0);
+      // Mouse: a day opens, and Calendar in the navigation goes back to the calendar, with the keyboard on that day.
+      await t.page.click('.cal-day[data-date="2026-11-12"]');
+      await t.page.waitForSelector(".day .table");
+      assert.equal(await t.text(".day h1"), "November 12");
+      await t.nav("Calendar");
+      await t.page.waitForSelector('.cal-grid[aria-busy="false"]');
+      assert.equal(await t.page.evaluate(() => document.activeElement.dataset.date), "2026-11-12");
+      // Month from the calendar is the grid, with no day open.
+      await t.page.click('.cal-day[data-date="2026-11-12"]');
+      await t.page.waitForSelector(".day .table");
+      await t.nav("Month");
+      await t.ready();
+      assert.equal(await t.text("h1"), "November");
+      assert.equal(await t.count(".day"), 0);
+      // A day opened from the grid goes back to the grid, by Escape and by Month.
+      await t.openDay(10);
+      await t.page.keyboard.press("Escape");
+      await t.ready();
+      assert.equal(await t.focused(), "day 2026-11-10");
+      assert.equal(await t.count(".cal-grid"), 0);
+      await t.openDay(10);
+      await t.nav("Month");
+      await t.ready();
+      assert.equal(await t.focused(), "day 2026-11-10");
+      // Opened from the grid, then the calendar from the navigation: the calendar, not the day.
+      await t.openDay(10);
+      await t.nav("Calendar");
+      await t.page.waitForSelector('.cal-grid[aria-busy="false"]');
+      assert.equal(await t.count(".day"), 0);
+      // The way out and back through Settings goes where the day was opened.
+      await t.page.click('.cal-day[data-date="2026-11-04"]');
+      await t.page.waitForSelector(".day .table");
+      await t.nav("Settings");
+      await t.page.waitForSelector('input[aria-label="Latitude"]');
+      await t.nav("Calendar");
+      await t.page.waitForSelector('.cal-grid[aria-busy="false"]');
+      assert.equal(await t.page.evaluate(() => document.activeElement.dataset.date), "2026-11-04");
+      // The calendar sees an edit made in the day view.
+      await t.page.click('.cal-day[data-date="2026-11-04"]');
+      await t.page.waitForSelector(".day .table");
+      await t.page.click(t.dayBox("meditate"));
+      await t.saved();
+      await t.page.keyboard.press("Escape");
+      await t.page.waitForSelector('.cal-grid[aria-busy="false"]');
+      assert.deepEqual(await calDots(t, "2026-11-04"), ["climb"]);
+      assert.equal(await t.text('.cal-key li[data-habit="meditate"] .cal-key-count'), "8/30");
     },
   },
 ];
