@@ -10,6 +10,7 @@ import {
   adoptSuggestedDataRoot, chooseDataRoot, folderFs, getDataRoot, onFlushAsked, suggestedDataRoot, syncSources, type OpenFolder,
 } from "./platform/tauri";
 import { FLUSH_EVENT } from "./platform/useAutosave";
+import { useRollups } from "./platform/useRollups";
 import { useSync } from "./platform/useSync";
 import { testConnection } from "./sync";
 import { DayPanel, type DayNav } from "./screens/DayPanel";
@@ -50,6 +51,8 @@ export default function App() {
   const [loads, setLoads] = useState(0);
   /** Whether the folder now open has had the sync that runs when a folder opens. */
   const syncedOnOpen = useRef(false);
+  /** Whether that sync has finished. The month's roll-up waits for it, so that what it writes makes one roll-up. */
+  const [openSynced, setOpenSynced] = useState(false);
   /** The day open in the day view, in place of the month grid. Null: the grid is showing. */
   const [day, setDay] = useState<string | null>(null);
   /**
@@ -81,6 +84,8 @@ export default function App() {
   /** File access to this opening of the folder. The shell refuses it once another folder is open. */
   const fs = useMemo(() => (folder ? folderFs(folder.id) : null), [folder]);
   const sync = useSync({ folder: folder?.id ?? null, fs, sources: syncSources, habits, settings, notify, settle });
+  // The month's roll-up follows its day files, whatever writes them.
+  useRollups({ folder: folder?.id ?? null, fs, habits, ready: settings !== null, syncing: sync.running || !openSynced, today, notify, settle });
 
   /** Read (and on first use, seed) the data folder. */
   const loadFolder = useCallback(async (fs: DataFs) => {
@@ -104,7 +109,7 @@ export default function App() {
   useEffect(() => {
     if (loads === 0 || syncedOnOpen.current) return;
     syncedOnOpen.current = true;
-    void runSync(false);
+    void runSync(false).finally(() => setOpenSynced(true));
   }, [loads, runSync]);
 
   useEffect(() => {
@@ -132,6 +137,7 @@ export default function App() {
     setReturnTo(null);
     setCalendarAt(null);
     syncedOnOpen.current = false;
+    setOpenSynced(false);
     await loadFolder(folderFs(opened.id));
   };
   const changeFolder = (choose: () => Promise<OpenFolder | null>) => choose().then(openFolder).catch(failed("folder"));
