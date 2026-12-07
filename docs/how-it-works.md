@@ -11,7 +11,7 @@ Developer reference: how the app behaves at its edges, how it's put together, an
 
 ## Design file
 
-A Figma file ("Wetware") holds the app as built through M5, as tokens, components and screens, so the design can be iterated on while the app is built.
+A Figma file ("Wetware") holds the app as built through M5, as tokens, components and screens, so the design can be iterated on while the app is built. The calendar's tokens are not in it yet: `--cal-row`, `--cal-head`, `--cal-pad`, `--dot-size`, `--dot-size-key`, `--dot-gap`, `--dot-radius` and `--cal-legend-row` need mirroring there.
 
 - Figma variables mirror `src/styles/tokens.css` one to one: `color/ink` is `--color-ink`, `size/display` is `--size-display`, and so on. Each variable's Web code syntax holds its CSS name.
 - When a token is added, renamed or removed in `tokens.css`, make the same change in Figma, and the other way round. A value Brian changes in Figma is applied by copying it into `tokens.css`.
@@ -41,6 +41,7 @@ A milestone is done only when all of these pass (see [`AGENTS.md`](../AGENTS.md)
 | `src/styles/tokens.css` | Every color, font, size, space, and rule weight. Restyle the app here. |
 | `src/data/` | Pure TypeScript data layer: habits, settings, day files. No React. |
 | `src/data/pages.ts` | The one module that reads and writes morning pages text. Only the writing room may read it. |
+| `src/data/rollup.ts` | Makes the text of `months/YYYY-MM.md`, and keeps the roll-ups up to date. |
 | `src/sync/` | Pure TypeScript sync rules: source JSON in, day values and their sources out. No React, no network. |
 | `src/platform/tauri.ts` | The only place the UI talks to the Rust shell. |
 | `src/screens/`, `src/components/` | React UI. No raw colors or sizes; tokens only. |
@@ -57,7 +58,7 @@ The data folder's location is kept in the app's own config (`~/Library/Applicati
 
 ## The day view
 
-Click a day's number in the grid (or press Enter on it) to open that day. Escape, or Month, goes back.
+Click a day's number in the grid (or press Enter on it) to open that day. Escape, or the way back at the top, returns to where the day was opened from: Month for a day opened in the grid, Calendar for one opened in the calendar.
 
 - Every habit's value can be edited there, with the same rules as the grid. Each shows where it came from: `manual`, `intervals`, `open-meteo`, or `unrecorded` for a value the file has no `_sources` entry for.
 - A value sync is keeping its hands off (set by hand, no source on record, or a source the app doesn't know) has a "Use synced value" action, where a sync could fill it: the habit's rule is set up, and the day is one a sync still covers (the current month and the seven days before it). It removes the key and its `_sources` entry from the file. The next sync then writes what intervals.icu has for that day, and leaves it empty if it has nothing.
@@ -109,6 +110,33 @@ The writing room takes the whole window: no navigation, no message line, only th
 - If the text is saved and the count can't be (the day file needs fixing by hand, say), the room says so, and the count is written by the next save that can.
 
 **If the file changes outside the app while the room is open**, the rule is the day view's: the text is only ever saved over the text it was typed from. Coming back to the window, the file is read again, and taken as it is if nothing unsaved is typed. If something is, nothing is written and the room asks whether to keep what is typed or take the file's text. Until you choose, nothing is saved and the room can't be left.
+
+## The calendar
+
+"Calendar" in the navigation: the month as a calendar, with a coloured dot on each day a habit was done. Which habits appear is each habit's `show_on_calendar` in `habits.yaml`; their colours are each habit's `color` there, and they are the only colour in the app. Archived habits never appear, whatever that key says. Until the habit editor lands (M9), both are edited by hand.
+
+- A dot means the habit was done: a check ticked, a tag present, a number or scale with a value, and a habit with a goal only once it has reached it. So the legend's counts are the grid's counts, to the day.
+- Nothing is ever drawn for a day that has nothing. No mark for a miss, no mark for no data. A day a synced habit has no data for says so in words, in the day's label for a screen reader, and that is all.
+- Days still ahead are dimmed, as in the grid. A day whose file can't be read is hatched, as in the grid.
+- The weeks start on Sunday (`WEEK_STARTS_ON` in `src/data/calendar.ts`, one line to change).
+- Arrows move a day or a week, and stop at the month's edges. Home and End go to its first and last day. Page Up and Page Down change month and keep the day. Enter, Space or a click opens the day, which a future day doesn't.
+- A day opened from the calendar goes back to the calendar, by Escape or by the way back at the top of the day. A day opened from the grid goes back to the grid.
+- With no habit set to show, it says so, and where to change it.
+
+## The monthly roll-up
+
+`months/YYYY-MM.md` (SPEC §6.3). It is made from the month's day files and the habits, and nothing else. The file says as much at the top: the app writes over it, so anything typed into it is lost. Day notes are not in it, and neither is a word of the morning pages: of the pages, only the word count the day file already holds.
+
+- Three parts: the counts for each habit, with averages for number and scale habits; the month itself as a table, habits down and days across; and a link to each day file there is. The links are relative markdown links (`../days/2026-11-17.md`), not wikilinks, since `pages/2026-11-17.md` has the same name and a wikilink couldn't tell them apart.
+- In the table: `✕` done, a number for a value or for how far a habit with a goal got, `·` for no data, `?` for a day file that couldn't be read, and an empty box for a day with nothing in it. There is no mark for a miss and no count of misses, as in the rest of the app.
+- An average says what it rests on ("3.7 over 3 days"), so one from three days doesn't read like one from thirty.
+- Archived habits are left out of both tables and named in one line below them.
+- Made twice from the same files it is the same to the byte, so it is written only when something it says has changed. There is no timestamp in it for that reason.
+- A month with no day files gets no file at all, so browsing to an empty month creates nothing. A roll-up whose day files have since gone is not deleted; it is rewritten to say the month has none.
+
+**When it is made again.** Every write to a day file, whoever made it, is passed to a keeper (`src/platform/useRollups.ts`) that makes that month's roll-up again: a box in the grid, a value or notes in the day view, the writing room's word count, and a sync. A sync holds the keeper off while it writes, so twenty-four day files make one roll-up for each month they're in, not twenty-four. Nothing waits on a roll-up: it lands a moment after the day file, and a roll-up that can't be written is said on the message line, naming the file, and the notice goes when it next is written.
+
+A month nothing is writing to can still go out of date, because the file is read against today: the empty boxes of a day since gone by are no longer waiting, and a synced habit's become `·`. So opening a folder, and changing the habits, makes every month that has a day file or a roll-up again — which is also what takes in a day file edited in Obsidian while the app was shut. Each writes nothing unless its text changed.
 
 ## Sync
 
