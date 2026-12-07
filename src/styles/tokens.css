@@ -111,6 +111,16 @@
   --mark-dash: 0.5rem; /* the "no data" dash */
   --mark-notes: 0.1875rem; /* the dot under a day that has notes */
 
+  /* ── Dot calendar ── */
+  --cal-row: 5.5rem; /* height of a week */
+  --cal-head: 2rem; /* height of the row of weekday names */
+  --cal-pad: var(--space-2); /* space inside a day, round its number and dots */
+  --dot-size: 1.25rem; /* a habit's dot sticker on a day */
+  --dot-size-key: 0.75rem; /* the same dot beside its name in the legend */
+  --dot-gap: var(--space-1); /* between dots on one day */
+  --dot-radius: 50%; /* the one round shape in the app: a dot is a dot */
+  --cal-legend-row: var(--space-8); /* height of a row of the legend */
+
   /* ── Shape: none. Kept as tokens so the "no" is explicit. ── */
   --radius: 0;
   --shadow: none;
