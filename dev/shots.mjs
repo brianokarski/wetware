@@ -43,10 +43,14 @@ function changed(before, after) {
   return { added: b.filter((l) => !a.includes(l)), removed: a.filter((l) => !b.includes(l)) };
 }
 
-/** The paths whose text differs between two readings of the folder (`t.folder()`), with those added and those gone. */
+/**
+ * The paths whose text differs between two readings of the folder (`t.folder()`), with those added and those gone.
+ * A month's roll-up (months/) is left out: it follows the day files by itself, a moment after they change, and the
+ * rollup scenarios check it.
+ */
 function folderDiff(before, after) {
   const [a, b] = [new Map(before), new Map(after)];
-  return [...new Set([...a.keys(), ...b.keys()])].filter((path) => a.get(path) !== b.get(path)).sort();
+  return [...new Set([...a.keys(), ...b.keys()])].filter((path) => !path.startsWith("months/") && a.get(path) !== b.get(path)).sort();
 }
 
 /** `count` words of made-up prose, in sentences and paragraphs. Exactly `count`: nothing else in it is a word. */
@@ -1252,8 +1256,11 @@ const scenarios = [
         assert.equal(await t.state("run", day), "no_data");
         assert.equal(await t.state("sleep", day), "no_data");
       }
+      // When the sync is done, a roll-up is made for each month it wrote to: October's last week, and November.
+      await t.page.waitForFunction(() => window.wetware.paths().filter((p) => p.startsWith("months/")).length === 2);
       const paths = await t.paths();
-      assert.equal(paths.length, 23); // habits.yaml and 22 days
+      assert.equal(paths.length, 25); // habits.yaml, 22 days, and two roll-ups
+      assert.deepEqual(paths.filter((path) => path.startsWith("months/")), ["months/2026-10.md", "months/2026-11.md"]);
       assert.ok(!paths.includes("days/2026-11-07.md") && !paths.includes("days/2026-11-08.md"), "a file was made for a day with no data");
       assert.ok(paths.includes("days/2026-10-25.md"), "the seven days before the month were not synced");
       assert.equal(await t.file("days/2026-11-05.md"), `---\ndate: 2026-11-05\nresting_hr: 53\nrun: true\n_sources:\n  resting_hr: intervals\n  run: intervals\n_synced_at: ${SYNCED_AT}\n---\n`);
@@ -1447,7 +1454,8 @@ const scenarios = [
         const where = write.folder === opened ? "/Users/preview/Elsewhere/Wetware" : "/Users/preview/Documents/Wetware Data";
         assert.equal(write.root, where, `${write.path}, worked out for folder ${write.folder}, landed in ${write.root}`);
       }
-      const inOther = writes.filter((write) => write.root === "/Users/preview/Elsewhere/Wetware");
+      // Its day files, that is; the roll-ups of the months they are in follow them, in the same folder.
+      const inOther = writes.filter((write) => write.root === "/Users/preview/Elsewhere/Wetware" && write.path.startsWith("days/"));
       assert.equal(inOther.length, 24);
       assert.ok(inOther.every((write) => write.folder === opened), "the sync of the folder that was left wrote into the one that was opened");
       // What landed there is its own sync's work on its own files: the fixture as it was, plus that sync.
@@ -2953,7 +2961,7 @@ const scenarios = [
       await t.openPages();
       await t.page.keyboard.type("One.");
       // The first save is on its way to disk, and has not landed.
-      await t.page.waitForFunction(() => window.wetware.calls().includes("data_write"));
+      await t.page.waitForFunction(() => window.wetware.writesAsked() > 0);
       assert.equal(await t.file(PAGES), null);
       // More is typed, and the window goes to the back: a second save is asked for behind the first.
       await t.page.keyboard.type(" Two.");
@@ -2973,10 +2981,10 @@ const scenarios = [
       // A save that fails with another behind it: the one behind is not taken for a change made elsewhere.
       await t.openPages();
       assert.equal((await t.room()).text, "One. Two. Three.");
-      const calls = await t.page.evaluate(() => window.wetware.calls().length);
+      const asked = await t.writes();
       await t.page.evaluate(() => window.wetware.failWrites("No space left on device (os error 28)"));
       await t.page.keyboard.type(" Four.");
-      await t.page.waitForFunction((n) => window.wetware.calls().slice(n).includes("data_write"), {}, calls);
+      await t.page.waitForFunction((n) => window.wetware.writesAsked() > n, {}, asked);
       await t.page.keyboard.type(" Five.");
       await t.windowEvent("blur");
       await t.page.waitForFunction(() => document.querySelector(".room-notice").textContent.includes("were not saved"));
@@ -3301,7 +3309,7 @@ const scenarios = [
       await t.notesEnd();
       // The first save is on its way to disk, and has not landed. More is typed, and the window goes to the back.
       await t.page.keyboard.type("One.");
-      await t.page.waitForFunction(() => window.wetware.calls().includes("data_write"));
+      await t.page.waitForFunction(() => window.wetware.writesAsked() > 0);
       assert.equal(await t.file(path), before);
       await t.page.keyboard.type(" Two.");
       await t.windowEvent("blur");
@@ -3348,7 +3356,7 @@ const scenarios = [
       // The next write of the pages takes 33 seconds to land: three more than the app waits for an answer.
       await t.page.evaluate((path) => window.wetware.slowWrite(path, 33000), PAGES);
       await t.page.keyboard.type(" Three.");
-      await t.page.waitForFunction(() => window.wetware.calls().filter((call) => call === "data_write").length >= 3);
+      await t.page.waitForFunction(() => window.wetware.writesAsked() >= 3);
       await t.page.evaluate((path) => window.wetware.slowWrite(path, null), PAGES);
       // A newer save is asked for behind it.
       await t.page.keyboard.type(" Four.");
@@ -4149,6 +4157,148 @@ const scenarios = [
       assert.equal(await t.text('.cal-key li[data-habit="meditate"] .cal-key-count'), "8/30");
     },
   },
+  {
+    name: "rollup",
+    about: "the month's roll-up follows its day files: a box ticked, a value and notes in the day view, the room's count, a write that fails, the day turning",
+    async run(t) {
+      const ROLLUP = "months/2026-11.md";
+      const fixture = await fixtureFile(ROLLUP);
+      /** How many times the roll-up has been made: each time, its own file is read first, to see whether it needs writing. */
+      const made = () => t.page.evaluate((p) => window.wetware.sent(p).filter((call) => call === `data_read ${p}`).length, ROLLUP);
+      const written = () => t.page.evaluate((p) => window.wetware.writes().filter((write) => write.path === p).length, ROLLUP);
+      /** Waits for the roll-up to be made again after `before`, and for its write, if it has one, to land. */
+      const madeAgain = async (before) => {
+        await t.page.waitForFunction((p, n) => window.wetware.sent(p).filter((call) => call === `data_read ${p}`).length > n, {}, ROLLUP, before);
+        await t.saved();
+      };
+      /** A row of one of the roll-up's tables, by its habit's label, as its cells after the first. */
+      const row = (text, section, label) => {
+        const line = text.split(`## ${section}\n`)[1].split("\n").find((l) => l.startsWith(`| ${label} |`));
+        assert.ok(line, `no row ${label} in ${section}`);
+        return line.slice(2, -2).split(" | ").slice(1);
+      };
+      const box = (text, label, day) => row(text, "The month", label)[day - 1];
+
+      // Opening the folder makes the month's roll-up, and finds it already says just this: nothing is written.
+      await t.page.waitForFunction((p) => window.wetware.sent(p).length > 0, {}, ROLLUP);
+      await t.saved();
+      assert.equal(await written(), 0);
+      assert.equal(await t.file(ROLLUP), fixture);
+
+      // A box ticked in the grid: the roll-up is written again, in that box and that habit's count and nowhere else.
+      let before = await made();
+      await t.click("meditate", 17);
+      await madeAgain(before);
+      const ticked = await t.file(ROLLUP);
+      assert.equal(await written(), 1);
+      assert.equal(box(ticked, "Meditate", 17), "✕");
+      assert.equal(row(ticked, "Counts", "Meditate")[0], "10/30");
+      assert.equal(await t.countText("meditate"), "10/30");
+      assert.deepEqual(changed(fixture, ticked).removed.map((line) => line.split(" |")[0]), ["| Meditate", "| Meditate"]);
+      // And unticked: back to what it was, to the byte.
+      before = await made();
+      await t.click("meditate", 17);
+      await madeAgain(before);
+      assert.equal(await t.file(ROLLUP), fixture);
+      assert.equal(await written(), 2);
+
+      // Notes typed in the day view change the day file but nothing the roll-up says: it is made again, and not written.
+      await t.openDay(10);
+      before = await made();
+      const writes = await written();
+      await t.notesEnd();
+      await t.page.keyboard.type("A note the roll-up leaves out.");
+      await t.page.waitForFunction(() => window.wetware.read("days/2026-11-10.md").includes("leaves out"));
+      await madeAgain(before);
+      assert.equal(await written(), writes);
+      assert.doesNotMatch(await t.file(ROLLUP), /leaves out/);
+      // A value set there is in it.
+      before = await made();
+      await t.dayType("mood", "5");
+      await madeAgain(before);
+      assert.equal(box(await t.file(ROLLUP), "Mood (1–5)", 10), "5");
+      assert.equal(row(await t.file(ROLLUP), "Counts", "Mood (1–5)")[2], "4.1 over 12 days");
+      await t.page.keyboard.press("Escape");
+      await t.ready();
+
+      // Words written in the room: the roll-up has their count for the day, and none of the words.
+      const phrase = "Quiet kettle, slow light.";
+      before = await made();
+      await t.openPages();
+      await t.page.keyboard.type(phrase);
+      await t.page.keyboard.press("Escape");
+      await t.ready();
+      await madeAgain(before);
+      assert.equal(box(await t.file(ROLLUP), "Morning pages (750 words)", 17), "4");
+      assert.deepEqual(await t.page.evaluate((text) => window.wetware.filesHolding(text), phrase), ["suggested: pages/2026-11-17.md"]);
+
+      // A roll-up that can't be written: the box is saved all the same, and the message line says so, naming the file.
+      await t.page.evaluate((p) => window.wetware.failWrite(p, "Permission denied (os error 13)"), ROLLUP);
+      const kept = await t.file(ROLLUP);
+      await t.click("travel", 17);
+      const failed = `The month's roll-up, ${ROLLUP}, was not brought up to date. Permission denied (os error 13)`;
+      await t.told(failed);
+      assert.equal(await t.problem(), failed);
+      assert.equal(await t.state("travel", 17), "done");
+      assert.match(await t.file(TODAY_FILE), /^tags: \[travel\]$/m);
+      assert.equal(await t.file(ROLLUP), kept);
+      // Nothing waits on it: the grid goes on taking edits.
+      await t.click("stretch", 17);
+      await t.page.keyboard.type("15");
+      await t.page.keyboard.press("Enter");
+      await t.saved();
+      assert.equal(await t.state("stretch", 17), "done");
+      await t.shot();
+      // Once it can be written, the next change writes it, with everything it missed, and the message goes.
+      await t.page.evaluate((p) => window.wetware.failWrite(p, null), ROLLUP);
+      before = await made();
+      await t.click("meditate", 17);
+      await madeAgain(before);
+      assert.equal(await t.problem(), null);
+      const caught = await t.file(ROLLUP);
+      assert.deepEqual([box(caught, "Travel", 17), box(caught, "Stretch (min)", 17), box(caught, "Meditate", 17)], ["✕", "15", "✕"]);
+
+      // The day turns with the app open. The 17th is past now: what the watch said nothing about is "no data" in the roll-up.
+      assert.equal(box(caught, "Run", 17), "");
+      before = await made();
+      await t.page.evaluate(() => window.wetware.setDay(18, 7, 0));
+      await t.windowEvent("focus");
+      await madeAgain(before);
+      const turned = await t.file(ROLLUP);
+      assert.equal(box(turned, "Run", 17), "·");
+      assert.equal(row(turned, "Counts", "Run")[1], "4");
+      // A manual habit left empty is still just an empty box: no mark for a miss.
+      assert.equal(box(turned, "Weight (lb)", 17), "");
+    },
+  },
+  {
+    name: "rollup-sync",
+    about: "a sync's day files make one roll-up for each month they are in, once the sync is done",
+    query: "sync=fixture&key=stored",
+    async run(t) {
+      await t.told("Sync: 24 days updated.");
+      await t.page.waitForFunction(() => window.wetware.paths().includes("months/2026-10.md"));
+      await t.saved();
+      const writes = await t.page.evaluate(() => window.wetware.writes().map((write) => write.path));
+      // Each month once, and after the last of the sync's day files: not once for each day.
+      assert.deepEqual(writes.filter((path) => path.startsWith("months/")).sort(), ["months/2026-10.md", "months/2026-11.md"]);
+      const lastDay = writes.findLastIndex((path) => path.startsWith("days/"));
+      assert.ok(writes.findIndex((path) => path.startsWith("months/")) > lastDay, "a roll-up was written before the sync had finished");
+      // What the grid counts, the roll-up counts.
+      const november = await t.file("months/2026-11.md");
+      assert.match(november, /^\| Run \| 9\/30 \| /m);
+      assert.equal(await t.countText("run"), "9/30");
+      // October's has the last week of it the sync covered, linked by day.
+      const october = await t.file("months/2026-10.md");
+      assert.deepEqual([...october.matchAll(/\]\(\.\.\/days\/(2026-10-\d\d)\.md\)/g)].map((m) => m[1]), ["2026-10-25", "2026-10-26", "2026-10-27", "2026-10-28", "2026-10-29", "2026-10-30", "2026-10-31"]);
+      // Syncing again with nothing new writes no day file, and no roll-up.
+      const count = writes.length;
+      await t.page.click(".month .action");
+      await t.told("Sync: nothing new.");
+      await t.saved();
+      assert.equal(await t.page.evaluate(() => window.wetware.writes().length), count);
+    },
+  },
 ];
 
 /** What a scenario gets to work with. */
@@ -4290,7 +4440,8 @@ function tools(page, name, base, said) {
     said: () => said.join("\n"),
     /** Everything in the open folder, to check that nothing changed. */
     folder: () => page.evaluate(() => window.wetware.paths().map((path) => [path, window.wetware.read(path)])),
-    writes: () => page.evaluate(() => window.wetware.calls().filter((call) => call === "data_write").length),
+    /** How many writes the app has asked for, of anything but a month's roll-up. */
+    writes: () => page.evaluate(() => window.wetware.writesAsked()),
     /** The message on the error line, or null. */
     problem: () => page.evaluate(() => document.querySelector(".notice").textContent || null),
     /** Waits for a message containing `text` to be on the message line. */
