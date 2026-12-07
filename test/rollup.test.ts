@@ -68,11 +68,11 @@ function watched(initial: Record<string, string> = {}) {
 }
 
 describe("the roll-up of the fixture's November", () => {
-  it("is the file in test/fixtures/rollup, to the byte", async () => {
+  it("is the fixture folder's own months/2026-11.md, to the byte, so opening the fixture on its today writes nothing", async () => {
     const { fs } = watched(fixtureDays());
     const { text, path } = await writeRollup(fs, fixtureHabits, NOVEMBER, TODAY);
     expect(path).toBe("months/2026-11.md");
-    expect(text).toBe(readFileSync(new URL("./fixtures/rollup/2026-11.md", import.meta.url), "utf8"));
+    expect(text).toBe(readFileSync(new URL(path, FOLDER), "utf8"));
   });
 
   it("counts each habit as the grid does, with monthCount", async () => {
