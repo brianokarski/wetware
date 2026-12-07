@@ -274,6 +274,7 @@ export default function App() {
             arrive={dayArrive}
             leaveGuard={leaveGuard}
             onClose={closeDay}
+            backLabel={dayFrom === "calendar" ? "Calendar" : "Month"}
             onGo={openDay}
             notify={notify}
             settle={settle}

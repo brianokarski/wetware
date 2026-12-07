@@ -4059,14 +4059,15 @@ const scenarios = [
       await t.page.waitForSelector(".day .table");
       assert.equal(await t.text(".day h1"), "November 10");
       assert.equal(await t.count(".cal-grid"), 0);
-      assert.equal(await t.focusedLabel(), "Month");
+      // The way back is named for where it goes.
+      assert.equal(await t.focusedLabel(), "Calendar");
       // Escape goes back to the calendar, to that day.
       await key("Escape");
       await t.page.waitForSelector('.cal-grid[aria-busy="false"]');
       assert.equal(await at(), "2026-11-10");
       await checkFocusRing(t, "the day the calendar returns to");
       assert.equal(await t.count(".grid"), 0, "the day went back to the grid, not the calendar");
-      // Space opens too. From there the day's own "Month" goes back to the calendar as well.
+      // Space opens too. From there the day's own "Calendar" goes back to the calendar as well.
       await key("ArrowRight");
       await key("Space");
       await t.page.waitForSelector(".day .table");
