@@ -9,6 +9,7 @@ export * from "./cells";
 export * from "./dayView";
 export * from "./notices";
 export * from "./autosave";
+export * from "./rollup";
 // Morning pages: everything but the function that hands over their text and the one that says where it is
 // kept. Those two are for the writing room alone, which imports them from the module itself.
 // test/pages.privacy.test.ts holds this list to an exact one: add to it there first.
