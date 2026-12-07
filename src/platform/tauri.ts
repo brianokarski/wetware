@@ -19,6 +19,38 @@ const guarded = <T>(call: Promise<T>): Promise<T> =>
 
 const opened = new Map<number, DataFs>();
 
+/** Who is told when a file in a folder has been written or removed. */
+const changeListeners = new Set<(folder: number, path: string) => void>();
+
+/**
+ * Tells the listeners that the shell has written or removed a file: the path
+ * only, never what is in it. A listener's trouble is its own: the write has
+ * landed, and is not reported as failed because of it.
+ */
+const told = (folder: number, path: string) => () => {
+  for (const listener of changeListeners) {
+    try {
+      listener(folder, path);
+    } catch {
+      // Nothing to undo: the file is written.
+    }
+  }
+};
+
+/**
+ * Calls `listener` with the path of each file the app writes or removes in
+ * this opening of the data folder, once the shell says it is done. A write
+ * that fails is not passed on: nothing changed. Returns a function that stops
+ * listening.
+ */
+export function onFileChanged(folder: number, listener: (path: string) => void): () => void {
+  const each = (changed: number, path: string) => {
+    if (changed === folder) listener(path);
+  };
+  changeListeners.add(each);
+  return () => void changeListeners.delete(each);
+}
+
 /**
  * File access to one opening of the data folder. Every read and write carries
  * that opening's number, and the shell refuses it (`FolderChangedError`) once
@@ -31,9 +63,9 @@ export function folderFs(folder: number): DataFs {
   if (!fs) {
     fs = {
       read: (path) => guarded(invoke<string | null>("data_read", { folder, path })),
-      write: (path, contents) => guarded(invoke<void>("data_write", { folder, path, contents })),
+      write: (path, contents) => guarded(invoke<void>("data_write", { folder, path, contents })).then(told(folder, path)),
       list: (dir) => guarded(invoke<string[]>("data_list", { folder, dir })),
-      remove: (path, expected) => guarded(invoke<void>("data_remove", { folder, path, expected })),
+      remove: (path, expected) => guarded(invoke<void>("data_remove", { folder, path, expected })).then(told(folder, path)),
     };
     opened.set(folder, fs);
   }

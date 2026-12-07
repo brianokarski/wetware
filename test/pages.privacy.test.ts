@@ -96,7 +96,7 @@ describe("morning pages text can only be read by the writing room", () => {
   it("no screen reads a file for itself: files are read in the data layer, by the modules that own them", () => {
     const readers = matching(/\bfs\s*\??\.\s*read\s*\(|\.read\s*\(\s*[`"']/);
     // The memory folder used in tests has a `read` of its own; the rest each read their own file.
-    expect(readers).toEqual(["src/data/dayFile.ts", "src/data/habits.ts", MODULE, "src/data/settings.ts"]);
+    expect(readers).toEqual(["src/data/dayFile.ts", "src/data/habits.ts", MODULE, "src/data/rollup.ts", "src/data/settings.ts"]);
     // The shell's read is called in one place, where the folder's `DataFs` is made.
     expect(matching(/data_read/)).toEqual(["src/platform/tauri.ts"]);
   });

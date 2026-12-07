@@ -1,0 +1,175 @@
+/* Dot calendar. No raw colors or sizes here: tokens.css only. A habit's dot colour is set on the dot itself, from habits.yaml. */
+
+/* The month's boxes take three of the four columns the header rows are ruled on; the legend takes the fourth. */
+.cal {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  column-gap: var(--col-gutter);
+  align-items: start;
+  margin-top: var(--space-6);
+}
+
+.cal-grid {
+  grid-column: 1 / 4;
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+  border-bottom: var(--rule);
+}
+
+.cal-grid th,
+.cal-grid td {
+  padding: 0;
+  font-weight: inherit;
+  text-align: left;
+}
+
+.cal-head {
+  height: var(--cal-head);
+  padding-left: var(--cal-pad);
+  padding-bottom: var(--space-1);
+  vertical-align: bottom;
+}
+
+/* One box per day: an ink rule above, a faint one beside, as in the month grid. */
+.cal-day {
+  position: relative;
+  height: var(--cal-row);
+  padding: var(--cal-pad);
+  vertical-align: top;
+  border-top: var(--rule);
+  border-left: var(--rule-faint);
+  cursor: pointer;
+}
+
+.cal-grid td.cal-day:first-child {
+  border-left: none;
+}
+
+.cal-day:hover {
+  background: var(--color-wash);
+}
+
+/* The days before the first and after the last: empty, and not for opening. */
+.cal-day[data-outside] {
+  cursor: default;
+}
+
+.cal-day[data-outside]:hover {
+  background: none;
+}
+
+/* Days that haven't happened: the ink hasn't reached them. */
+.cal-day[data-future] {
+  border-top: var(--rule-faint);
+  color: var(--color-future);
+  cursor: default;
+}
+
+.cal-day[data-future]:hover,
+.cal-day[data-unread]:hover {
+  background: none;
+}
+
+/* A day whose file needs fixing by hand: hatched out, as in the grid. What it holds isn't known. */
+.cal-day[data-unread] {
+  cursor: default;
+  background: repeating-linear-gradient(
+    135deg,
+    var(--color-gray-light) 0 var(--rule-weight),
+    transparent var(--rule-weight) var(--space-1)
+  );
+}
+
+/* Today: the black number of the grid's header, on the same soft wash. */
+.cal-day[data-today] {
+  background: linear-gradient(var(--color-gray-light), var(--color-wash));
+}
+
+.cal-day:focus-visible {
+  outline-offset: calc(-1 * var(--focus-weight));
+  z-index: 1;
+}
+
+.cal-num {
+  display: inline-block;
+  min-width: calc(2 * var(--space-3));
+}
+
+.cal-day[data-today] .cal-num {
+  background: var(--color-ink);
+  color: var(--color-paper);
+  padding-inline: var(--space-1);
+}
+
+.cal-dots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--dot-gap);
+  margin-top: var(--space-2);
+}
+
+.cal-dot {
+  display: flex;
+}
+
+/* The sticker: solid, flat, round. A colour that can't be read leaves it ink. */
+.dot {
+  display: block;
+  flex: none;
+  width: var(--dot-size);
+  height: var(--dot-size);
+  border-radius: var(--dot-radius);
+  background: var(--color-ink);
+}
+
+.dot-key {
+  width: var(--dot-size-key);
+  height: var(--dot-size-key);
+}
+
+/* ── Legend and counts: a ruled list, a dot and a name on the left, the month's count on the right ── */
+
+.cal-legend {
+  grid-column: 4;
+}
+
+.cal-legend-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  height: var(--cal-head);
+  padding-bottom: var(--space-1);
+}
+
+.cal-key {
+  list-style: none;
+  border-bottom: var(--rule);
+}
+
+.cal-key li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: var(--space-2);
+  height: var(--cal-legend-row);
+  border-top: var(--rule);
+}
+
+.cal-key-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cal-key-count {
+  white-space: nowrap;
+}
+
+.cal-none {
+  padding-top: var(--space-2);
+  border-top: var(--rule);
+  user-select: text;
+}

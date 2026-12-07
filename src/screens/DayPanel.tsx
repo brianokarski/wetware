@@ -30,8 +30,10 @@ interface Props {
    * can't be saved and the user hasn't said what to do about it.
    */
   leaveGuard: MutableRefObject<(() => boolean) | null>;
-  /** Back to the month. */
+  /** Back to the screen the day was opened from. */
   onClose: () => void;
+  /** That screen's name, on the button that goes back to it: "Month" or "Calendar". */
+  backLabel: string;
   /** To the day before or after, without going back to the month. */
   onGo: (date: string, via: DayNav) => void;
   notify: (key: string, text: string) => void;
@@ -45,7 +47,7 @@ const notesNoticeKey = (date: string) => `notes:${date}`;
  * from; what the app logged by itself; whatever else the file holds; and the
  * day's notes. It takes the place of the month grid, and Escape goes back.
  */
-export function DayPanel({ fs, habits, date, today, temperature, revision, arrive, leaveGuard, onClose, onGo, notify, settle }: Props) {
+export function DayPanel({ fs, habits, date, today, temperature, revision, arrive, leaveGuard, onClose, backLabel, onGo, notify, settle }: Props) {
   const [day, setDay] = useState<Day | null>(null);
   /** How many words this day's morning pages hold. A number is all this view is given of them. */
   const [pagesHeld, setPagesHeld] = useState(0);
@@ -153,7 +155,7 @@ export function DayPanel({ fs, habits, date, today, temperature, revision, arriv
             ← {shortDate(previous)}
           </button>
           <button type="button" className="choice" data-nav="month" onClick={onClose}>
-            Month
+            {backLabel}
           </button>
           {/* Not `disabled` on the last day there is: that would drop it from the tab order and move what follows. */}
           <button

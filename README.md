@@ -17,7 +17,7 @@ The other idea is that logging should cost almost nothing. A watch already recor
 - **The month.** The home screen. Habits down the left, days across the top, a count for each habit at the right edge. Synced values fill in when the app opens; you fill in the rest with a click or the keyboard.
 - **A day.** Everything about one day: each value and where it came from (your watch, the weather, or you), plus free-form notes.
 - **Morning pages.** A full-window writing room with nothing else on screen. Three pages (750 words) is the goal. The writing stays in its own private file; only the word count goes anywhere else.
-- **Calendar** *(coming next)*. A month calendar with a colored dot sticker on each day you did a habit.
+- **Calendar.** A month calendar with a colored dot sticker on each day you did a habit, and a count beside each one. Pick which habits show up.
 - **Analysis** *(planned)*. Put any piece of data against any other (sleep, mood, HRV, training, weather, habits) to find patterns you wouldn't have noticed.
 - **Settings.** Your data folder, intervals.icu key, weather location, units and morning pages goal.
 
@@ -38,7 +38,7 @@ The other idea is that logging should cost almost nothing. A watch already recor
   settings.yaml        # location, units, goals (no secrets)
   days/2026-11-17.md   # one file per day: values + notes
   pages/2026-11-17.md  # morning pages, private
-  months/2026-11.md    # monthly summary (coming next)
+  months/2026-11.md    # monthly summary, written for you
 ```
 
 ## Status
@@ -50,8 +50,8 @@ The other idea is that logging should cost almost nothing. A watch already recor
 | M3 | Sync | Watch and weather data fill in by themselves | ✅ |
 | M4 | Day view | One day in full, with notes | ✅ |
 | M5 | Morning pages | The writing room | ✅ |
-| M6 | Calendar and monthly summary | Dot calendar, counts, `months/` file | next |
-| M7 | Live with it | Real data, daily use, a friction log | planned |
+| M6 | Calendar and monthly summary | Dot calendar, counts, `months/` file | ✅ |
+| M7 | Live with it | Real data, daily use, a friction log | next |
 | M8 | Interaction design | How the whole app behaves, designed as a whole | planned |
 | M9 | Build to the design | Screens reworked, habit editor | planned |
 | M10 | Analysis | Put any piece of data against any other | planned |

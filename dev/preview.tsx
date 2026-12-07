@@ -306,6 +306,12 @@ const harness = {
   slowRead: (path: string, ms: number | null) => set(state.readDelays, path, ms),
   slowWrite: (path: string, ms: number | null) => set(state.writeDelays, path, ms),
   calls: () => [...state.calls],
+  /**
+   * How many writes the app has asked for, of any file but a month's roll-up
+   * (months/). The roll-up follows the day files by itself a moment after
+   * they change, and the scenarios about it count its writes on their own.
+   */
+  writesAsked: () => state.traffic.filter((entry) => entry.command === "data_write" && !entry.path.startsWith("months/")).length,
   /** The commands, as "name path", that were sent `text` in their arguments, and those that answered with it. */
   sent: (text: string) => state.traffic.filter((entry) => entry.sent.includes(text)).map((entry) => `${entry.command} ${entry.path}`.trim()),
   answered: (text: string) => state.traffic.filter((entry) => entry.answered.includes(text)).map((entry) => `${entry.command} ${entry.path}`.trim()),
