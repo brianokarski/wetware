@@ -13,17 +13,18 @@ import { FLUSH_EVENT } from "./platform/useAutosave";
 import { useSync } from "./platform/useSync";
 import { testConnection } from "./sync";
 import { DayPanel, type DayNav } from "./screens/DayPanel";
+import { DotCalendar } from "./screens/DotCalendar";
 import { Grid, type GridPlace } from "./screens/Grid";
 import { MorningPages } from "./screens/MorningPages";
 import { Settings } from "./screens/Settings";
 
 /** `room` is the writing room for morning pages, which takes the whole window. */
-type Screen = "month" | "room" | "settings";
+type Screen = "month" | "calendar" | "room" | "settings";
 
 /** Later milestones fill these in; shown disabled so the map is visible. */
 const NAV: { id: Screen | null; label: string }[] = [
   { id: "month", label: "Month" },
-  { id: null, label: "Calendar" },
+  { id: "calendar", label: "Calendar" },
   { id: "room", label: "Pages" },
   { id: null, label: "Habits" },
   { id: "settings", label: "Settings" },
@@ -61,6 +62,10 @@ export default function App() {
   const [returnTo, setReturnTo] = useState<GridPlace | null>(null);
   /** The day whose morning pages are open in the writing room. Null: the room is shut. */
   const [pagesDate, setPagesDate] = useState<string | null>(null);
+  /** The screen the open day was opened from, the month grid or the dot calendar. Closing the day goes back to it. */
+  const [dayFrom, setDayFrom] = useState<"month" | "calendar">("month");
+  /** Where the dot calendar opens next, with the keyboard there: the day the day view showed when it closed. Used once, like `returnTo`. */
+  const [calendarAt, setCalendarAt] = useState<string | null>(null);
   /** Which control of the day view's header has the keyboard when a day opens. */
   const [dayArrive, setDayArrive] = useState<DayNav>("month");
   /** The say of the day view, or of the writing room, on whether it can be left. Null when neither is open. */
@@ -125,6 +130,7 @@ export default function App() {
     setFolder(opened);
     setDay(null);
     setReturnTo(null);
+    setCalendarAt(null);
     syncedOnOpen.current = false;
     await loadFolder(folderFs(opened.id));
   };
@@ -162,16 +168,21 @@ export default function App() {
     (date: string, via: DayNav = "month") => {
       if (date > dateKey(now()) || !mayLeave()) return;
       setDayArrive(via);
+      // Stepping from one day to the next stays where the first was opened from.
+      if (screen === "month" || screen === "calendar") setDayFrom(screen);
       setDay(date);
     },
-    [mayLeave],
+    [mayLeave, screen],
   );
-  /** Back to the month, with the keyboard on the header of the day that was open. */
+  /** Back to the screen the day was opened from, with the keyboard on that day: its header in the grid, its box in the calendar. */
   const closeDay = useCallback(() => {
     if (!mayLeave()) return;
-    if (day !== null) setReturnTo({ date: day });
+    if (day !== null) {
+      if (dayFrom === "calendar") setCalendarAt(day);
+      else setReturnTo({ date: day });
+    }
     setDay(null);
-  }, [day, mayLeave]);
+  }, [day, dayFrom, mayLeave]);
   /**
    * Opens the writing room on a day's morning pages, in place of everything
    * else. A day that hasn't come yet has no pages to write.
@@ -201,6 +212,7 @@ export default function App() {
   const writeToday = useCallback(() => openPages(dateKey(now())), [openPages]);
   /** The grid has opened where it was asked to. From here on it opens where it always does. */
   const arrived = useCallback(() => setReturnTo(null), []);
+  const arrivedAtCalendar = useCallback(() => setCalendarAt(null), []);
 
   if (!ready) return null;
   const notice = currentNotice(notices);
@@ -244,7 +256,7 @@ export default function App() {
       </div>
 
       <main className="app-main">
-        {screen === "month" && folder && fs && day !== null && (
+        {(screen === "month" || screen === "calendar") && folder && fs && day !== null && dayFrom === screen && (
           <DayPanel
             key={`${folder.id} ${day}`}
             fs={fs}
@@ -261,7 +273,7 @@ export default function App() {
             settle={settle}
           />
         )}
-        {screen === "month" && folder && fs && day === null && (
+        {screen === "month" && folder && fs && !(day !== null && dayFrom === "month") && (
           <Grid
             key={folder.id}
             fs={fs}
@@ -276,6 +288,20 @@ export default function App() {
             settle={settle}
             sync={sync}
             onSync={() => void sync.run(true)}
+          />
+        )}
+        {screen === "calendar" && folder && fs && !(day !== null && dayFrom === "calendar") && (
+          <DotCalendar
+            key={folder.id}
+            fs={fs}
+            habits={habits}
+            today={today}
+            openAt={calendarAt}
+            onArrive={arrivedAtCalendar}
+            onOpenDay={openDay}
+            notify={notify}
+            settle={settle}
+            syncRevision={sync.revision}
           />
         )}
         {screen === "settings" && (
@@ -308,8 +334,8 @@ export default function App() {
                 if (!item.id || !mayLeave()) return;
                 // The way to the writing room is today's pages.
                 if (item.id === "room") return writeToday();
-                // "Month" is the month: from a day, it goes back to the grid.
-                if (item.id === "month") closeDay();
+                // "Month" and "Calendar" are those screens: from a day opened there, they go back to it.
+                if ((item.id === "month" || item.id === "calendar") && dayFrom === item.id) closeDay();
                 setScreen(item.id);
               }}
             >

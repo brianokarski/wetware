@@ -50,3 +50,12 @@ export function Choice<T extends string>(props: {
     </span>
   );
 }
+
+/**
+ * A habit's dot sticker: a solid round spot in the habit's own colour, which
+ * is the only colour in the app. `small` is the size beside the legend's text.
+ * A colour the browser can't read leaves the dot in ink.
+ */
+export function Dot({ color, small }: { color: string; small?: boolean }) {
+  return <span className={small ? "dot dot-key" : "dot"} style={{ background: color }} aria-hidden="true" />;
+}
