@@ -4298,6 +4298,22 @@ const scenarios = [
       await t.told("Sync: nothing new.");
       await t.saved();
       assert.equal(await t.page.evaluate(() => window.wetware.writes().length), count);
+
+      // A month nothing is writing to any more. Its roll-up is changed in another app, as a month gone by whose
+      // last days have since passed would be out of date: opening the folder makes every month it holds again,
+      // and puts it back. Nothing writes an October day file here, so only that sweep can have done it.
+      await t.page.evaluate((text) => window.wetware.write("months/2026-10.md", text.replace(/^\| Run \|.*$/m, "| Run | nonsense |")), october);
+      assert.notEqual(await t.file("months/2026-10.md"), october);
+      await t.page.evaluate(() => [...document.querySelectorAll(".nav-item")].find((el) => el.textContent === "Settings").click());
+      await t.page.waitForSelector('input[aria-label="Latitude"]');
+      await t.page.click(".row-value .action");
+      await t.page.waitForFunction((text) => window.wetware.read("months/2026-10.md") === text, {}, october);
+      await t.saved();
+      assert.deepEqual(
+        (await t.page.evaluate(() => window.wetware.writes().map((write) => write.path))).slice(count).filter((path) => path.startsWith("days/")),
+        [],
+        "a day file was written, so the roll-up may not have been put right by the sweep",
+      );
     },
   },
 ];

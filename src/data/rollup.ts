@@ -220,6 +220,31 @@ export function rollupMonthOf(path: string): YearMonth | null {
 export const rollupNoticeKey = (ym: YearMonth) => `rollup:${monthKey(ym)}`;
 
 /**
+ * Every month the data folder has something to say about: one with a day
+ * file, and one with a roll-up already. Sorted, oldest first, each the once.
+ *
+ * A roll-up is read against a day, so a month's own file goes out of date
+ * without any of its day files changing: the empty boxes of a day that has
+ * since gone by are no longer waiting, and a synced habit's are "no data".
+ * So the months are all made again when a folder opens, and the ones that
+ * nothing wrote to that day come right.
+ */
+export function monthsWithData(dayFiles: string[], rollupFiles: string[]): YearMonth[] {
+  const found = new Map<string, YearMonth>();
+  for (const name of dayFiles) {
+    const parts = /^(\d{4}-\d{2}-\d{2})\.md$/.exec(name) && parseDateKey(name.slice(0, -".md".length));
+    if (parts) found.set(monthKey(parts), { year: parts.year, month: parts.month });
+  }
+  for (const name of rollupFiles) {
+    const match = /^(\d{4})-(\d{2})\.md$/.exec(name);
+    if (!match) continue;
+    const ym = { year: Number(match[1]), month: Number(match[2]) };
+    if (ym.month >= 1 && ym.month <= 12) found.set(monthKey(ym), ym);
+  }
+  return [...found.keys()].sort().map((key) => found.get(key) as YearMonth);
+}
+
+/**
  * How long the keeper waits after a change before it makes a month's roll-up
  * again. None to speak of: the changes asked for together are taken
  * together, and the roll-up is on disk a moment after the day file. A
@@ -244,6 +269,14 @@ export interface RollupKeeper {
   changed(path: string): void;
   /** Makes a month's roll-up again, once the day files have stopped changing for a moment. */
   touch(ym: YearMonth): void;
+  /**
+   * Makes every month the folder holds something of again: each one with a
+   * day file or a roll-up (`monthsWithData`). For a folder that has just
+   * opened, where any month may have been edited in another app, or gone out
+   * of date by the passing of a day. Resolves once the months are asked for,
+   * not once they are written; the folder it can't read, it lets be.
+   */
+  touchKnown(): Promise<void>;
   /** Makes nothing more: the folder it was for is no longer open. */
   stop(): void;
 }
@@ -308,6 +341,17 @@ export function rollupKeeper({ fs, current, done, failed, delayMs = ROLLUP_DELAY
       if (ym) touch(ym);
     },
     touch,
+    touchKnown: async () => {
+      if (stopped) return;
+      try {
+        const [dayFiles, rollupFiles] = await Promise.all([fs.list(DAYS_DIR), fs.list(MONTHS_DIR)]);
+        for (const ym of monthsWithData(dayFiles, rollupFiles)) touch(ym);
+      } catch {
+        // The months of this folder aren't known, so none is made from here.
+        // The ones written to while it is open are made as they are written,
+        // and what's missed is made the next time a folder opens.
+      }
+    },
     stop: () => {
       stopped = true;
       pending.clear();

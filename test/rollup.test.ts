@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   cellState, FolderChangedError, habitHint, loadMonth, memoryFs, monthCount, monthDates, parseDay, parseHabits, rollupKeeper,
-  rollupMonthOf, rollupNoticeKey, rollupPath, rollupText, ROLLUP_MARKS, writeRollup, type DataFs, type Day, type Habit,
+  monthsWithData, rollupMonthOf, rollupNoticeKey, rollupPath, rollupText, ROLLUP_MARKS, writeRollup, type DataFs, type Day, type Habit,
   type RollupWritten, type YearMonth,
 } from "../src/data";
 
@@ -401,6 +401,50 @@ describe("keeping the roll-ups up to date", () => {
     expect(made).toEqual([{ month: "2026-11", written: true }, { month: "2026-10", written: true }]);
     expect(writes.filter((path) => path.startsWith("months/")).sort()).toEqual(["months/2026-10.md", "months/2026-11.md"]);
     expect(files.get("months/2026-11.md")).toBe((await writeRollup(memoryFs(fixtureDays()), fixtureHabits, NOVEMBER, TODAY)).text);
+  });
+
+  it("names every month the folder holds something of, oldest first and each the once", () => {
+    expect(monthsWithData(["2026-11-17.md", "2026-11-01.md", "2026-10-31.md"], ["2026-11.md"])).toEqual([OCTOBER, NOVEMBER]);
+    expect(monthsWithData([], ["2026-09.md"])).toEqual([{ year: 2026, month: 9 }]);
+    expect(monthsWithData([], [])).toEqual([]);
+  });
+
+  it("pays no mind to anything in those folders that isn't a day or a month", () => {
+    expect(monthsWithData(["notes.md", "2026-02-30.md", "2026-11-17.txt", ".DS_Store"], ["README.md", "2026-13.md", "2026-11.md.bak"])).toEqual([]);
+  });
+
+  it("makes every month the folder holds, so one nothing wrote to that day still comes right", async () => {
+    // A month gone by, whose roll-up was made while its last days were still ahead: empty boxes, and no count of
+    // the days the watch said nothing. Nothing writes to October again, so only the folder opening puts it right.
+    const october = Object.fromEntries(Object.entries(fixtureDays()).map(([path, text]) => [path.replace("2026-11", "2026-10"), text.replace("2026-11", "2026-10")]));
+    const stale = await writeRollup(memoryFs(october), fixtureHabits, OCTOBER, "2026-10-07");
+    const { keeper, made, files } = keeping({ ...october, "months/2026-10.md": stale.text });
+    // The 7th was that day, and the 8th and 9th were ahead: all three boxes empty, and none of them counted.
+    expect([box(stale.text, "Run", "2026-10-07"), box(stale.text, "Run", "2026-10-09")]).toEqual(["", ""]);
+    expect(counts(stale.text, label(habit("run"))).noData).toBe("");
+
+    await keeper.touchKnown();
+    await wait(40);
+    expect(made).toEqual([{ month: "2026-10", written: true }]);
+    const made_ = files.get("months/2026-10.md")!;
+    expect(box(made_, "Run", "2026-10-07")).toBe(ROLLUP_MARKS.noData);
+    // Now that the month is behind us, every day the source said nothing of is counted: the 7th, 8th and 9th, and
+    // the thirteen days at the end of the month that have no day file at all.
+    expect(counts(made_, label(habit("run"))).noData).toBe("16");
+  });
+
+  it("lets a folder it cannot read be, and makes what it is told of as it is told", async () => {
+    const inner = memoryFs(fixtureDays());
+    const fs: DataFs = { ...inner, list: (dir) => (dir === "months" ? Promise.reject(new Error("Not readable")) : inner.list(dir)) };
+    const { keeper, made, failures } = keeping({}, { fs });
+    await keeper.touchKnown();
+    await wait(40);
+    expect(failures).toEqual([]);
+    expect(made).toEqual([]);
+
+    keeper.changed("days/2026-11-17.md");
+    await wait(40);
+    expect(made).toEqual([{ month: "2026-11", written: true }]);
   });
 
   it("writes nothing when the month's roll-up already says it", async () => {
