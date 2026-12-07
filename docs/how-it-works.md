@@ -111,6 +111,26 @@ The writing room takes the whole window: no navigation, no message line, only th
 
 **If the file changes outside the app while the room is open**, the rule is the day view's: the text is only ever saved over the text it was typed from. Coming back to the window, the file is read again, and taken as it is if nothing unsaved is typed. If something is, nothing is written and the room asks whether to keep what is typed or take the file's text. Until you choose, nothing is saved and the room can't be left.
 
+## Entering a value
+
+A habit is either **clicked through its values** or **typed into**. Which one is the `step` in its entry in `habits.yaml`:
+
+```yaml
+  - id: mood
+    step: { from: 5, to: 1, by: 1 }     # first click 5, then 4, 3, 2, 1
+  - id: weight
+    # no step: typed
+```
+
+- The first click gives `from`, each one after moves `by` towards `to`, and the click after `to` empties the box and begins again. Which way it counts is the two ends themselves: `from: 5, to: 1` counts down. There is no third field, so there is no way to write a cycle that contradicts itself. `direction` is a separate matter and still only says which way is good.
+- A `scale` with no `step` of its own counts 1 to 5. Every other type with none is typed. A check or a tag is ticked, as before.
+- A value the cycle doesn't pass through — 7.7 hours from the watch, or a number typed by hand — begins again at the first value, rather than guess which step was meant.
+- Clicks made faster than the screen follows still step one at a time: the next value is counted from the last click, not from what the box held when the clicking began.
+- **Space** does what a click does. **Enter** opens the editor on a box that can be typed into, for a value the clicking doesn't reach. On a check, a tag, or the Morning pages box, both do what they always did.
+- A run of clicks on one box is **one save**, written a moment after the clicking stops (the same policy as notes and morning pages) and at once if the window goes away or the app is asked to close. So clicking a mood down from 5 to 1 writes the day file once, not five times, and makes the month's roll-up once.
+- Emptying a box by clicking past the end writes `mood: null`, which is what Backspace on the box has always written. For a synced habit that is a value set by hand, so the next sync leaves it alone — see the friction log.
+- A cycle that can't be clicked through leaves its habit out of the grid and says why, as any unusable field does: `by` has to be more than zero, the two ends have to differ, and the steps have to land on `to` exactly (9 down to 4 by 0.5 does; by 0.7 doesn't).
+
 ## The calendar
 
 "Calendar" in the navigation: the month as a calendar, with a coloured dot on each day a habit was done. Which habits appear is each habit's `show_on_calendar` in `habits.yaml`; their colours are each habit's `color` there, and they are the only colour in the app. Archived habits never appear, whatever that key says. Until the habit editor lands (M9), both are edited by hand.
