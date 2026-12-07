@@ -197,16 +197,14 @@ export async function writeRollup(fs: DataFs, habits: Habit[], ym: YearMonth, to
  * Writes `text` as the month's roll-up unless the file already holds it. A
  * roll-up is the one file this module reads.
  */
-function saveRollup(folder: DataFs, ym: YearMonth, text: string, create: boolean): Promise<RollupWritten> {
+function saveRollup(fs: DataFs, ym: YearMonth, text: string, create: boolean): Promise<RollupWritten> {
   const path = rollupPath(ym);
-  // test/pages.privacy.test.ts keeps a list of the data-layer modules that call fs.read, each for its own files.
-  // This one reads its own roll-up and nothing else, and belongs on that list; until it is, it reads as `folder`.
-  return inTurn(folder, path, async (turn) => {
-    const before = await folder.read(path);
+  return inTurn(fs, path, async (turn) => {
+    const before = await fs.read(path);
     const unchanged = before === text || (before === null && !create);
     // Given up on while the file was being read: a later roll-up is on its way, and this one writes nothing.
     if (unchanged || !turn.live()) return { path, written: false, text };
-    await folder.write(path, text);
+    await fs.write(path, text);
     return { path, written: true, text };
   });
 }
