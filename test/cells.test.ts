@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   cellPatch, cellSource, cellState, cellValue, DayFileError, dayTags, describeCell, habitHint, loadMonth, memoryFs, monthCount,
-  parseCellInput, parseDay, parseHabits, shortNumber, withPatch, writeCell, type Day, type Habit,
+  cycleValues, LONG_STEP, nextInCycle, parseCellInput, parseDay, parseHabits, parseHabitsFile, shortNumber, stepCount,
+  withPatch, writeCell, type CellValue, type Day, type Habit,
 } from "../src/data";
 
 const TODAY = "2026-11-17";
@@ -541,5 +542,79 @@ describe("showing a cell", () => {
 
   it("gives each habit its small print", () => {
     expect(habits.map(habitHint)).toEqual(["lb", "", "h", "750 words", "", "1–5", "min", "", "f", "words"]);
+  });
+});
+
+describe("clicking through a habit's values", () => {
+  const one = (yaml: string): Habit => parseHabits(`habits:\n  - ${yaml}\n`)[0];
+  /** Every value a box gives, click after click, until it comes back round to where it started. */
+  const clicks = (habit: Habit, from: CellValue = null): CellValue[] => {
+    const seen: CellValue[] = [];
+    let value: CellValue = from;
+    for (let i = 0; i < 40; i++) {
+      value = nextInCycle(habit, value);
+      if (seen.length > 0 && value === seen[0]) break;
+      seen.push(value);
+    }
+    return seen;
+  };
+
+  it("counts up or down by which way the two ends lie, not by a third field", () => {
+    expect(cycleValues(one("{ id: fog, type: scale, step: { from: 1, to: 5, by: 1 } }"))).toEqual([1, 2, 3, 4, 5]);
+    expect(cycleValues(one("{ id: mood, type: scale, step: { from: 5, to: 1, by: 1 } }"))).toEqual([5, 4, 3, 2, 1]);
+  });
+
+  it("keeps halves whole, however far down it counts", () => {
+    const sleep = one("{ id: sleep, type: number, unit: h, step: { from: 9, to: 4, by: 0.5 } }");
+    expect(cycleValues(sleep)).toEqual([9, 8.5, 8, 7.5, 7, 6.5, 6, 5.5, 5, 4.5, 4]);
+    expect(stepCount({ from: 9, to: 4, by: 0.5 })).toBe(10);
+  });
+
+  it("gives the first value from empty, the next from a value, and empties after the last", () => {
+    const mood = one("{ id: mood, type: scale, step: { from: 5, to: 1, by: 1 } }");
+    expect(clicks(mood)).toEqual([5, 4, 3, 2, 1, null]);
+    expect(nextInCycle(mood, 3)).toBe(2);
+    expect(nextInCycle(mood, 1)).toBeNull();
+    expect(nextInCycle(mood, null)).toBe(5);
+  });
+
+  it("begins again at the first value when what is there is not in the cycle", () => {
+    const sleep = one("{ id: sleep, type: number, unit: h, step: { from: 9, to: 4, by: 0.5 } }");
+    // 7.7 is what the watch said: no step lands on it, and no guess is made about which was meant.
+    expect(nextInCycle(sleep, 7.7)).toBe(9);
+    expect(nextInCycle(sleep, 12)).toBe(9);
+    expect(nextInCycle(sleep, 7.5)).toBe(7);
+  });
+
+  it("gives a scale its one-to-five cycle with nothing said, and leaves other types to be typed", () => {
+    expect(cycleValues(one("{ id: mood, type: scale }"))).toEqual([1, 2, 3, 4, 5]);
+    expect(cycleValues(one("{ id: weight, type: number, unit: lb }"))).toBeNull();
+    expect(nextInCycle(one("{ id: weight, type: number, unit: lb }"), 171)).toBeNull();
+    expect(cycleValues(one("{ id: meditate, type: check }"))).toBeNull();
+  });
+
+  it("lets a number be clicked through when it says how", () => {
+    const steps = one("{ id: steps, type: duration, unit: min, step: { from: 0, to: 60, by: 15 } }");
+    expect(cycleValues(steps)).toEqual([0, 15, 30, 45, 60]);
+    expect(clicks(steps)).toEqual([0, 15, 30, 45, 60, null]);
+  });
+
+  it("leaves out a habit whose cycle could not be clicked through, and says why", () => {
+    const reason = (yaml: string) => parseHabitsFile(`habits:\n  - ${yaml}\n`).skipped[0]?.reason;
+    expect(reason("{ id: a, type: scale, step: { from: 1, to: 5, by: 0 } }")).toMatch(/more than zero/);
+    expect(reason("{ id: b, type: scale, step: { from: 1, to: 5, by: -1 } }")).toMatch(/more than zero/);
+    expect(reason("{ id: c, type: scale, step: { from: 3, to: 3, by: 1 } }")).toMatch(/nothing to click through/);
+    expect(reason("{ id: d, type: number, step: { from: 1, to: 5, by: 9 } }")).toMatch(/further than/);
+    expect(reason("{ id: e, type: number, step: { from: 9, to: 4, by: 0.7 } }")).toMatch(/does not land on 4 from 9/);
+    expect(reason("{ id: f, type: scale, step: { from: 1, by: 1 } }")).toMatch(/step has no to/);
+    expect(reason("{ id: g, type: scale, step: 5 }")).toMatch(/step is not a set of key: value lines/);
+    // 9 down to 4 by 0.5 does land on 4.
+    expect(parseHabitsFile("habits:\n  - { id: h, type: number, step: { from: 9, to: 4, by: 0.5 } }\n").skipped).toEqual([]);
+  });
+
+  it("says how many clicks the far end takes, for the editor to warn about a long one", () => {
+    expect(stepCount({ from: 5, to: 1, by: 1 })).toBe(4);
+    expect(stepCount({ from: 11, to: 3, by: 0.5 })).toBe(16);
+    expect(LONG_STEP).toBe(15);
   });
 });

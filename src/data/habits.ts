@@ -22,6 +22,24 @@ export interface SourceRule {
   [key: string]: unknown;
 }
 
+/**
+ * A habit whose value is clicked through rather than typed: the first click
+ * gives `from`, each one after moves `by` towards `to`, and the one past
+ * `to` empties the box and begins again. Which way it counts is the two ends
+ * themselves, not a third field: `from: 5, to: 1` counts down.
+ *
+ * `direction` is a separate matter and stays what it says: which way is good,
+ * for the charts to come.
+ */
+export interface Step {
+  /** Where the first click lands. */
+  from: number;
+  /** The last value before the box empties. */
+  to: number;
+  /** How far each click moves. Always more than zero: the ends say which way. */
+  by: number;
+}
+
 export interface Habit {
   id: string;
   name: string;
@@ -29,6 +47,8 @@ export interface Habit {
   unit: string | null;
   goal: number | null;
   direction: HabitDirection;
+  /** Clicking through values instead of typing them. Null to type them. */
+  step: Step | null;
   source: HabitSource;
   source_rule: SourceRule | null;
   color: string;
@@ -64,16 +84,31 @@ export class HabitsError extends Error {
 }
 
 /**
+ * The clicking a habit of each type does when its own `step` says nothing. A
+ * scale is one to five, counting up. Everything else is typed, which is what
+ * a number like weight wants: there is no sensible range to click through.
+ */
+export const TYPE_STEPS: Partial<Record<HabitType, Step>> = {
+  scale: { from: 1, to: 5, by: 1 },
+};
+
+/** How a habit's value is entered: the values a click moves through, or null to type it. */
+export function stepOf(habit: Pick<Habit, "type" | "step">): Step | null {
+  return habit.step ?? TYPE_STEPS[habit.type] ?? null;
+}
+
+/**
  * Used in memory for anything a habit doesn't say. Never written to the file
  * on the user's behalf: only the seed set spells every field out.
  */
 const DEFAULTS: Pick<
   Habit,
-  "unit" | "goal" | "direction" | "source" | "source_rule" | "color" | "show_on_calendar" | "archived"
+  "unit" | "goal" | "direction" | "step" | "source" | "source_rule" | "color" | "show_on_calendar" | "archived"
 > = {
   unit: null,
   goal: null,
   direction: "higher",
+  step: null,
   source: "manual",
   source_rule: null,
   color: "#111111",
@@ -82,7 +117,7 @@ const DEFAULTS: Pick<
 };
 
 const FIELD_ORDER = [
-  "id", "name", "type", "unit", "goal", "direction", "source", "source_rule", "color",
+  "id", "name", "type", "unit", "goal", "direction", "step", "source", "source_rule", "color",
   "show_on_calendar", "order", "archived",
 ];
 
@@ -116,14 +151,16 @@ export const SEED_HABITS: Habit[] = [
   seed(5, {
     id: "sleep", name: "Sleep", type: "number", unit: "h", source: "intervals",
     source_rule: { wellness_field: "sleepSecs" },
+    // The watch fills this in. The clicking is for a night it missed, so the cycle covers the likely hours.
+    step: { from: 9, to: 4, by: 0.5 },
   }),
   seed(6, {
     id: "morning_pages", name: "Morning pages", type: "progress", unit: "words", goal: 750,
     source: "morning_pages", color: "#D9A21B", show_on_calendar: true,
   }),
   seed(7, { id: "meditate", name: "Meditate", type: "check", color: "#7A4FA3", show_on_calendar: true }),
-  seed(8, { id: "brain_fog", name: "Brain fog", type: "scale", direction: "lower" }),
-  seed(9, { id: "mood", name: "Mood", type: "scale" }),
+  seed(8, { id: "brain_fog", name: "Brain fog", type: "scale", direction: "lower", step: { from: 1, to: 5, by: 1 } }),
+  seed(9, { id: "mood", name: "Mood", type: "scale", step: { from: 5, to: 1, by: 1 } }),
 ];
 
 /** Frontmatter key for a habit: its id, plus a unit suffix when it has one (SPEC §6.2). */
@@ -170,6 +207,40 @@ function choice<T extends string>(field: string, options: readonly T[], value: u
 }
 
 /**
+ * The most clicks it is reasonable to ask for to reach the far end of a
+ * cycle. Past this the habit is still used, as written: a long cycle is
+ * tiresome, not wrong, and the editor to come warns rather than refuses.
+ */
+export const LONG_STEP = 15;
+
+/** How many clicks a cycle takes to reach its far end. */
+export function stepCount({ from, to, by }: Step): number {
+  return Math.round(Math.abs(to - from) / by);
+}
+
+/**
+ * `step` as written in the file. The three numbers have to describe a cycle
+ * that can actually be clicked through: somewhere to go, a step that moves,
+ * and an end it lands on exactly.
+ */
+function stepOrNull(value: unknown): Step | null {
+  if (absent(value)) return null;
+  if (!isDict(value)) throw new Unusable("step is not a set of key: value lines");
+  for (const field of ["from", "to", "by"]) {
+    if (absent(value[field])) throw new Unusable(`step has no ${field}`);
+  }
+  const step: Step = { from: numeric("step from", value.from), to: numeric("step to", value.to), by: numeric("step by", value.by) };
+  if (step.by <= 0) throw new Unusable("step by has to be more than zero: from and to say which way it counts");
+  if (step.from === step.to) throw new Unusable("step from and to are the same, so there is nothing to click through");
+  if (step.by > Math.abs(step.to - step.from)) throw new Unusable("step by is further than from is from to");
+  // 9 down to 4 by 0.5 lands on 4; by 0.7 would step past it.
+  if (Math.abs(stepCount(step) * step.by - Math.abs(step.to - step.from)) > 1e-9) {
+    throw new Unusable(`step by ${step.by} does not land on ${step.to} from ${step.from}`);
+  }
+  return step;
+}
+
+/**
  * One habits.yaml entry as a Habit. `position` is where it sits in the file,
  * from 1, and is its order unless it says otherwise. Throws `Unusable` rather
  * than guess at a field it can't read.
@@ -196,6 +267,7 @@ function normalise(entry: unknown, position: number): Habit {
     unit: (entry.unit as string | null | undefined) ?? DEFAULTS.unit,
     goal: or(entry.goal, DEFAULTS.goal, (v) => numeric("goal", v)),
     direction: or(entry.direction, DEFAULTS.direction, (v) => choice("direction", HABIT_DIRECTIONS, v)),
+    step: stepOrNull(entry.step),
     source: or(entry.source, DEFAULTS.source, (v) => choice("source", HABIT_SOURCES, v)),
     source_rule: sourceRule,
     color: (entry.color as string | null | undefined) ?? DEFAULTS.color,

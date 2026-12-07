@@ -6,7 +6,7 @@
 import { DAYS_DIR, parseDay, readDay, tagList, writeDay, type Day, type DayPatch, type DayValue } from "./dayFile";
 import { TAGS_KEY } from "./dayKeys";
 import type { DataFs } from "./fs";
-import { dayKey, type Habit, type HabitType } from "./habits";
+import { dayKey, stepCount, stepOf, type Habit, type HabitType } from "./habits";
 import type { Parsed } from "./input";
 import { daysInMonth, monthDates, type YearMonth } from "./month";
 import { settled } from "./queue";
@@ -109,6 +109,41 @@ export const TYPED_INPUT: Partial<Record<HabitType, string>> = {
   duration: "a whole number, 0 or more",
   progress: "a whole number, 0 or more",
 };
+
+/** Away with the crumbs a tenth or a half leaves behind (0.30000000000000004). */
+const round = (value: number) => Math.round(value * 1e6) / 1e6;
+
+/**
+ * The values a habit's box is clicked through, in the order the clicks give
+ * them: `from` first, then each step towards `to`, which is the last. Empty
+ * is not in this list; it comes after the last of them (`nextInCycle`).
+ * Null when the habit is typed rather than clicked.
+ */
+export function cycleValues(habit: Pick<Habit, "type" | "step">): number[] | null {
+  const step = stepOf(habit);
+  if (!step) return null;
+  const way = step.to > step.from ? 1 : -1;
+  const values: number[] = [];
+  // Counted from `from` each time rather than added up, so halves don't drift.
+  for (let i = 0; i <= stepCount(step); i++) values.push(round(step.from + way * step.by * i));
+  return values;
+}
+
+/**
+ * What one click on a box holding `current` gives: the first value of the
+ * cycle when it is empty, the next one along from a value in it, and empty
+ * after the last, which is how a box is emptied by clicking alone.
+ *
+ * A value that is not in the cycle — one a sync wrote, or typed by hand —
+ * begins again at the first, rather than guess which step was meant.
+ */
+export function nextInCycle(habit: Pick<Habit, "type" | "step">, current: CellValue): number | null {
+  const values = cycleValues(habit);
+  if (!values) return null;
+  if (typeof current !== "number") return values[0];
+  const at = values.findIndex((value) => Math.abs(value - current) < 1e-9);
+  return at === -1 ? values[0] : at === values.length - 1 ? null : values[at + 1];
+}
 
 const DECIMAL = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
 const WHOLE = /^\+?\d+$/;

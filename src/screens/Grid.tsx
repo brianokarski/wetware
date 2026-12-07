@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { Mono } from "../components/primitives";
 import {
-  cellNoticeKey, cellPatch, cellState, dayNoticeKey, dayPath, daysInMonth, describeCell, habitHint, loadMonth, longDate,
-  monthAndDay, monthCount, monthDates, monthKey, monthName, monthOf, nextMonth, PAGES_SOURCE, pagesHabit, parseCellInput,
+  cellNoticeKey, cellPatch, cellState, cycleValues, dayNoticeKey, dayPath, daysInMonth, describeCell, habitHint, loadMonth, longDate,
+  monthAndDay, monthCount, monthDates, monthKey, monthName, monthOf, nextInCycle, nextMonth, PAGES_SOURCE, pagesHabit, parseCellInput,
   previousMonth, readDay, reason, roomKeepsCount, sameMonth, shortNumber, TYPED_INPUT, weekdayInitial, withPatch, wordLine, writeCell,
   type Cell, type CellValue, type DataFs, type Day, type Habit, type YearMonth,
 } from "../data";
 import { lastSyncedLabel } from "../sync";
+import { useAutosave } from "../platform/useAutosave";
 
 /** A place in the grid: a day, and on that day its header or the box of one habit. */
 export interface GridPlace {
@@ -172,14 +173,39 @@ export function Grid({ fs, habits, today, onOpenDay, onOpenPages, onWriteToday, 
     setFocus((at) => ({ row: at.row, col: Math.min(at.col, daysInMonth(next) - 1) }));
   };
 
-  /** Shows the change at once, writes the file after, and follows the file once the write is done. */
-  const setCell = (habit: Habit, date: string, value: CellValue) => {
+  /**
+   * Boxes clicked through but not yet written, by habit and day. A box
+   * clicked five times on its way to a 1 is one save, not five, so the day
+   * file and the month's roll-up are written once the clicking stops.
+   */
+  const clicked = useRef(new Map<string, { habit: Habit; date: string; value: CellValue }>());
+  const clickKey = (habit: Habit, date: string) => `${date} ${habit.id}`;
+  const writeClicked = () => {
+    const waiting = [...clicked.current.values()];
+    clicked.current.clear();
+    for (const { habit, date, value } of waiting) setCell(habit, date, value, false);
+  };
+  // Written a moment after the clicking stops, and at once when the window goes away or the app is asked to close.
+  const clicks = useAutosave(writeClicked);
+
+  /**
+   * Shows the change at once, writes the file after, and follows the file
+   * once the write is done. `soon` holds the write back until the clicking
+   * stops; the box shows the new value either way.
+   */
+  const setCell = (habit: Habit, date: string, value: CellValue, soon = false) => {
     const before = days?.[date];
     if (!before) return;
     const show = (day: Day) => setDays((shown) => (shown && date in shown ? { ...shown, [date]: day } : shown));
     show(withPatch(before, cellPatch(habit, value)));
 
     edits.current.at.set(date, ++edits.current.count);
+    if (soon) {
+      clicked.current.set(clickKey(habit, date), { habit, date, value });
+      clicks.touched();
+      return;
+    }
+    clicked.current.delete(clickKey(habit, date));
     const count = inFlight.current;
     count.set(date, (count.get(date) ?? 0) + 1);
     const landed = () => {
@@ -225,6 +251,15 @@ export function Grid({ fs, habits, today, onOpenDay, onOpenPages, onWriteToday, 
     if (found.habit.source === PAGES_SOURCE && startWith === undefined) return onOpenPages(found.day.date);
     if (!editable(found.day)) return;
     const { habit, day, cell } = found;
+    // A habit that says what its values are is clicked through them, rather than typed into. Enter still opens
+    // the editor for one that can be typed (`edit`), for a value the cycle doesn't pass through.
+    if (startWith === undefined && cycleValues(habit)) {
+      // From the value of the last click, where one is waiting to be written: clicks made faster than the
+      // screen follows still step one at a time, rather than all from the value the box began with.
+      const waiting = clicked.current.get(clickKey(habit, day.date));
+      setCell(habit, day.date, nextInCycle(habit, waiting ? waiting.value : cell.value), true);
+      return;
+    }
     if (TYPED.has(habit.type)) {
       // Opened on a value, the value is selected; opened by typing, the typed character starts the entry.
       setEditing({ ...at, text: startWith ?? (cell.value === null ? "" : String(cell.value)), replace: startWith === undefined });
@@ -289,7 +324,15 @@ export function Grid({ fs, habits, today, onOpenDay, onOpenPages, onWriteToday, 
     const type = rows[row]?.type;
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
-      activate(focus);
+      // Space does what a click does: the next value along, or a tick. Enter opens the editor on a box that
+      // can be typed into, for a value its clicking doesn't pass through, and otherwise does the same.
+      const habit = rows[row];
+      if (event.key === "Enter" && habit && TYPED.has(habit.type) && cycleValues(habit) && habit.source !== PAGES_SOURCE) {
+        const found = cellAt(focus);
+        if (found && editable(found.day)) {
+          setEditing({ ...focus, text: found.cell.value === null ? "" : String(found.cell.value), replace: true });
+        }
+      } else activate(focus);
     } else if (event.key === "Backspace" || event.key === "Delete") {
       event.preventDefault();
       clear(focus);

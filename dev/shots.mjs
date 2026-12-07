@@ -595,9 +595,11 @@ const scenarios = [
       assert.deepEqual(changed(before, await t.file(TODAY_FILE)), { added: ["weight_lb: 171.4", "  weight_lb: manual"], removed: [] });
       assert.equal(await t.focused(), "weight 2026-11-17");
 
-      // Opening the editor on a value selects it, so typing replaces it (review N-1).
+      // Opening the editor on a value selects it, so typing replaces it (review N-1). Sleep is clicked through
+      // its values, so Enter is what opens its editor; a click would be the next value along.
       const selection = () => t.page.evaluate(() => [document.activeElement.value, document.activeElement.selectionStart, document.activeElement.selectionEnd]);
-      await t.click("sleep", 17);
+      await t.focusCell("sleep", 17);
+      await t.page.keyboard.press("Enter");
       assert.deepEqual(await selection(), ["7.7", 0, 3]);
       await t.page.keyboard.type("5");
       await t.page.keyboard.press("Enter");
@@ -4156,6 +4158,76 @@ const scenarios = [
       await t.page.waitForSelector('.cal-grid[aria-busy="false"]');
       assert.deepEqual(await calDots(t, "2026-11-04"), ["climb"]);
       assert.equal(await t.text('.cal-key li[data-habit="meditate"] .cal-key-count'), "8/30");
+    },
+  },
+  {
+    name: "stepping",
+    about: "a box that is clicked through its values: down for mood, up for brain fog, typed for weight, and one save for a run of clicks",
+    async run(t) {
+      const cell = (habit, day) => `.grid-cell[data-habit="${habit}"][data-date$="-${day}"]`;
+      const shows = (habit, day) => t.text(cell(habit, day));
+      const dayWrites = () => t.page.evaluate(() => window.wetware.writes().filter((write) => write.path.startsWith("days/")).length);
+      /** Clicks a box n times in one go, so the clicking has plainly not stopped between them. */
+      const clickRun = (habit, day, times) =>
+        t.page.evaluate((selector, n) => {
+          const box = document.querySelector(selector);
+          for (let i = 0; i < n; i++) box.click();
+        }, cell(habit, day), times);
+
+      // Mood counts down from 5, because its two ends say so in habits.yaml. Brain fog says nothing, so a
+      // scale counts up from 1. Neither opens an editor.
+      assert.equal(await t.state("mood", 17), "pending");
+      assert.equal(await dayWrites(), 0);
+      await clickRun("mood", 17, 3);
+      await clickRun("brain_fog", 17, 2);
+      assert.equal(await shows("mood", 17), "3");
+      assert.equal(await shows("brain_fog", 17), "2");
+      assert.equal(await t.count(".grid-cell input"), 0, "clicking through a value opened an editor");
+      // Five clicks, and nothing written yet: the file waits for the clicking to stop.
+      assert.equal(await dayWrites(), 0, "a click was written before the clicking had stopped");
+      await t.page.waitForFunction(() => window.wetware.writes().filter((w) => w.path.startsWith("days/")).length > 0);
+      await t.saved();
+      // Five clicks, two boxes, two saves: each box is written once, where each click would have been a save.
+      assert.equal(await dayWrites(), 2, "the clicks on a box were not saved together");
+      const file = await t.file(TODAY_FILE);
+      assert.match(file, /^mood: 3$/m);
+      assert.match(file, /^brain_fog: 2$/m);
+      assert.match(file, /^  mood: manual$/m);
+      await t.shot();
+
+      // Past the last value the box empties, which is how clicking alone takes a value back out. Then round again.
+      await clickRun("mood", 17, 2);
+      assert.equal(await shows("mood", 17), "1");
+      await clickRun("mood", 17, 1);
+      assert.equal(await t.state("mood", 17), "pending");
+      // Emptied by clicking writes `mood: null`, as Backspace on the box does: the day says there is nothing here.
+      await t.page.waitForFunction(() => /^mood: null$/m.test(window.wetware.read("days/2026-11-17.md")));
+      await clickRun("mood", 17, 1);
+      assert.equal(await shows("mood", 17), "5");
+      await t.saved();
+
+      // Weight says nothing and is a number: it is typed, as before, and a click opens its editor.
+      await t.click("weight", 17);
+      assert.equal(await t.count(".grid-cell input"), 1, "weight was clicked through instead of opening its editor");
+      await t.page.keyboard.type("170.5");
+      await t.page.keyboard.press("Enter");
+      await t.saved();
+      assert.match(await t.file(TODAY_FILE), /^weight_lb: 170.5$/m);
+
+      // By keyboard: Space does what a click does, Enter opens the editor for a value the clicking cannot reach.
+      await t.focusCell("sleep", 16);
+      await t.page.keyboard.press(" ");
+      assert.equal(await shows("sleep", 16), "9");
+      await t.page.keyboard.press(" ");
+      assert.equal(await shows("sleep", 16), "8.5");
+      await t.page.keyboard.press("Enter");
+      assert.equal(await t.count(".grid-cell input"), 1, "Enter did not open the editor on a box that can be typed into");
+      await t.page.keyboard.type("7.7");
+      await t.page.keyboard.press("Enter");
+      await t.page.waitForFunction(() => /^sleep_h: 7.7$/m.test(window.wetware.read("days/2026-11-16.md")));
+      // A value the cycle does not pass through begins again at its first.
+      await t.page.keyboard.press(" ");
+      assert.equal(await shows("sleep", 16), "9");
     },
   },
   {

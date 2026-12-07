@@ -61,6 +61,7 @@ habits:
     unit: h
     goal: null
     direction: higher
+    step: { from: 9, to: 4, by: 0.5 }
     source: intervals
     source_rule:
       wellness_field: sleepSecs
@@ -110,6 +111,7 @@ habits:
     unit: null
     goal: null
     direction: higher
+    step: { from: 5, to: 1, by: 1 }
     source: manual
     source_rule: null
     color: "#111111"
